@@ -1,0 +1,20 @@
+# Field Meter
+
+Field Meter combines a sound meter and a spirit level for Android. Its monochrome interface pairs seven-segment watch digits with a dotted chart and bubble guide.
+
+- **Sound** shows estimated dB SPL, average, peak, and a short history. Use **Calibrate** with a reference sound meter to calibrate for your phone.
+- **Level** checks flat surfaces and edges. Use **Set zero** to measure relative to a reference surface.
+
+## Install
+
+Download the signed **Field-Meter.apk** from [Releases](../../releases/latest) and open it on an Android device running Android 6.0 or later. Allow microphone access when starting the sound meter.
+
+## Build from source on Windows
+
+Install JDK 21, Android SDK Platform 35, and Android SDK Build Tools 36.0.0. Set `JAVA_HOME` to the JDK directory, then run:
+
+```powershell
+pwsh -File ./build.ps1 -SdkRoot "C:/path/to/Android/Sdk"
+```
+
+The script produces `build/Field-Meter-unsigned.apk`. Sign it with your own Android signing key to install a local build.
