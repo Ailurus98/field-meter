@@ -1,9 +1,10 @@
 # Field Meter
 
-Field Meter combines a sound meter and a spirit level for Android. Its monochrome interface pairs seven-segment watch digits with a dotted chart and bubble guide.
+Field Meter combines sound, level, and GPS motion meters for Android. Its monochrome interface uses seven-segment watch digits.
 
 - **Sound** shows estimated dB SPL, average, peak, and a short history. Use **Calibrate** with a reference sound meter to calibrate for your phone.
 - **Level** checks flat surfaces and edges. Use **Set zero** to measure relative to a reference surface.
+- **Motion** uses changes in GPS speed to estimate acceleration and braking in m/s². It also shows GPS speed and peak acceleration magnitude. Tap **Start GPS** and allow precise location. It uses GPS only while this meter is running onscreen.
 
 ## Install
 

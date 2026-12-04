@@ -34,7 +34,8 @@ foreach ($directory in @($classOutput, $dexOutput)) {
 $aapt2 = Join-Path $sdkTools 'aapt2.exe'
 Invoke-BuildTool $aapt2 @('compile', '--dir', "$source/res", '-o', $resources)
 Invoke-BuildTool $aapt2 @('link', '-I', $androidJar, '--manifest', "$source/AndroidManifest.xml", '-o', $baseApk, $resources)
-Invoke-BuildTool "$env:JAVA_HOME/bin/javac.exe" @('-encoding', 'UTF-8', '--release', '8', '-classpath', $androidJar, '-d', $classOutput, "$source/src/MainActivity.java")
+$javaSources = @(Get-ChildItem "$source/src" -Recurse -Filter '*.java' | Select-Object -ExpandProperty FullName)
+Invoke-BuildTool "$env:JAVA_HOME/bin/javac.exe" (@('-encoding', 'UTF-8', '--release', '8', '-classpath', $androidJar, '-d', $classOutput) + $javaSources)
 $classes = @(Get-ChildItem $classOutput -Recurse -Filter '*.class' | Select-Object -ExpandProperty FullName)
 Invoke-BuildTool "$sdkTools/d8.bat" (@('--lib', $androidJar, '--min-api', '23', '--output', $dexOutput) + $classes)
 Invoke-BuildTool "$env:JAVA_HOME/bin/jar.exe" @('uf', $baseApk, '-C', $dexOutput, 'classes.dex')

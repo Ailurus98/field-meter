@@ -12,9 +12,15 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.content.res.ColorStateList;
 import android.hardware.*;
+import android.location.Location;
+import android.location.LocationListener;
+import android.location.LocationManager;
 import android.media.*;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.InputType;
 import android.view.*;
@@ -32,22 +38,40 @@ public final class MainActivity extends Activity implements SensorEventListener 
     private static final float DEFAULT_SPL_OFFSET = 100f;
     private static final String SOUND_UNITS = "dB SPL";
     private static final int MIC_PERMISSION = 10;
+    private static final int GPS_PERMISSION = 11;
+    private static final String ACCEL_UNITS = "m/s²";
+    private enum Mode { SOUND, LEVEL, MOTION }
     private final ExecutorService audioWorker = Executors.newSingleThreadExecutor();
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final GpsAcceleration motion = new GpsAcceleration();
+    private final Runnable expireGpsFix = () -> {
+        motion.clearFix();
+        refresh();
+    };
     private final Typeface mono = Typeface.create("monospace", Typeface.NORMAL);
     private final float[] history = new float[40];
     private final float[] gravity = new float[3];
     private LinearLayout root, body;
-    private TextView soundTab, levelTab, status, metricOne, metricTwo, note, mainButton, auxButton;
+    private TextView soundTab, levelTab, motionTab, status, metricOne, metricTwo, note, mainButton, auxButton;
     private InstrumentView instrument;
+    private LocationManager locations;
+    private Mode mode;
     private SensorManager sensors;
     private Sensor gravitySensor;
     private SharedPreferences prefs;
-    private boolean levelMode, edgeMode, haveGravity, haveLevel, foreground, micActive, startAfterPermission;
+    private boolean edgeMode, haveGravity, haveLevel, foreground, micActive, startAfterPermission;
+    private boolean gpsAvailable, gpsActive, startGpsAfterPermission;
     private float rawX, rawY, angleX, angleY, zeroX, zeroY, zeroEdge;
     private int historyAt, samples;
     private float current = Float.NaN, peak = Float.NaN, offset = Float.NaN;
     private double energy;
     private volatile int captureGeneration;
+    private final LocationListener gpsListener = new LocationListener() {
+        @Override public void onLocationChanged(Location fix) { receiveGpsFix(fix); }
+        @Override public void onProviderDisabled(String provider) { stopGps(); }
+        @Override public void onProviderEnabled(String provider) { }
+        @Override public void onStatusChanged(String provider, int status, Bundle extras) { }
+    };
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -60,7 +84,10 @@ public final class MainActivity extends Activity implements SensorEventListener 
         zeroX = prefs.getFloat("zeroX", 0);
         zeroY = prefs.getFloat("zeroY", 0);
         zeroEdge = prefs.getFloat("zeroEdge", 0);
-        levelMode = state != null && state.getBoolean("level");
+        mode = state == null ? Mode.SOUND : Mode.valueOf(state.getString("mode",
+            state.getBoolean("level") ? Mode.LEVEL.name() : Mode.SOUND.name()));
+        locations = getSystemService(LocationManager.class);
+        gpsAvailable = locations != null && locations.getAllProviders().contains(LocationManager.GPS_PROVIDER);
         sensors = getSystemService(SensorManager.class);
         gravitySensor = sensors.getDefaultSensor(Sensor.TYPE_GRAVITY);
         if (gravitySensor == null) gravitySensor = sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
@@ -97,9 +124,12 @@ public final class MainActivity extends Activity implements SensorEventListener 
         gap(root, 20);
 
         LinearLayout tabs = row();
-        soundTab = button("Sound", () -> selectMode(false));
-        levelTab = button("Level", () -> selectMode(true));
-        addPair(tabs, soundTab, levelTab, dp(48));
+        soundTab = button("Sound", () -> selectMode(Mode.SOUND));
+        levelTab = button("Level", () -> selectMode(Mode.LEVEL));
+        motionTab = button("Motion", () -> selectMode(Mode.MOTION));
+        addTab(tabs, soundTab, dp(8));
+        addTab(tabs, levelTab, dp(8));
+        addTab(tabs, motionTab, 0);
         root.addView(tabs);
         gap(root, 16);
         body = column();
@@ -108,23 +138,27 @@ public final class MainActivity extends Activity implements SensorEventListener 
     }
 
     @Override protected void onSaveInstanceState(Bundle out) {
-        out.putBoolean("level", levelMode);
+        out.putString("mode", mode.name());
         super.onSaveInstanceState(out);
     }
 
     @Override protected void onResume() {
         super.onResume();
         foreground = true;
-        if (startAfterPermission && !levelMode) startMic();
+        if (startAfterPermission && mode == Mode.SOUND) startMic();
         startAfterPermission = false;
+        if (startGpsAfterPermission && mode == Mode.MOTION) startGps();
+        startGpsAfterPermission = false;
         watchLevel();
+        if (mode == Mode.MOTION) refresh();
     }
 
     @Override protected void onPause() {
         foreground = false;
         stopMic();
+        stopGps();
         sensors.unregisterListener(this);
-        if (levelMode) {
+        if (mode == Mode.LEVEL) {
             haveLevel = false;
             haveGravity = false;
             refresh();
@@ -201,19 +235,26 @@ public final class MainActivity extends Activity implements SensorEventListener 
         row.addView(right, new LinearLayout.LayoutParams(0, height, 1));
     }
 
-    private void selectMode(boolean level) {
-        if (level == levelMode) return;
+    private void addTab(LinearLayout tabs, TextView tab, int margin) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(48), 1);
+        params.rightMargin = margin;
+        tabs.addView(tab, params);
+    }
+
+    private void selectMode(Mode selected) {
+        if (selected == mode) return;
         stopMic();
+        stopGps();
         sensors.unregisterListener(this);
         haveGravity = false;
         haveLevel = false;
-        levelMode = level;
+        mode = selected;
         showMode();
         watchLevel();
     }
 
     private void watchLevel() {
-        if (foreground && levelMode && gravitySensor != null) {
+        if (foreground && mode == Mode.LEVEL && gravitySensor != null) {
             if (!sensors.registerListener(this, gravitySensor, SensorManager.SENSOR_DELAY_UI)) {
                 gravitySensor = null;
                 refresh();
@@ -222,10 +263,9 @@ public final class MainActivity extends Activity implements SensorEventListener 
     }
 
     private void showMode() {
-        styleButton(soundTab, !levelMode);
-        styleButton(levelTab, levelMode);
-        soundTab.setSelected(!levelMode);
-        levelTab.setSelected(levelMode);
+        styleTab(soundTab, Mode.SOUND);
+        styleTab(levelTab, Mode.LEVEL);
+        styleTab(motionTab, Mode.MOTION);
         body.removeAllViews();
 
         LinearLayout panel = column();
@@ -243,22 +283,27 @@ public final class MainActivity extends Activity implements SensorEventListener 
         LinearLayout metrics = row();
         metricOne = label("", 14, WHITE, true);
         metricTwo = label("", 14, WHITE, true);
-        addPair(metrics, metricCard(metricOne, levelMode ? "X TILT" : "AVERAGE"),
-            metricCard(metricTwo, levelMode ? "Y / EDGE TILT" : "PEAK"), -2);
+        switch (mode) {
+            case SOUND:
+                addPair(metrics, metricCard(metricOne, "AVERAGE"), metricCard(metricTwo, "PEAK"), -2);
+                break;
+            case LEVEL:
+                addPair(metrics, metricCard(metricOne, "X TILT"), metricCard(metricTwo, "Y / EDGE TILT"), -2);
+                break;
+            case MOTION:
+                addPair(metrics, metricCard(metricOne, "GPS SPEED"), metricCard(metricTwo, "PEAK MAGNITUDE"), -2);
+                break;
+        }
         body.addView(metrics);
         gap(body, 14);
         LinearLayout actions = row();
-        mainButton = button("", () -> {
-            if (levelMode) zeroLevel(); else if (micActive) stopMic(); else requestMic();
-        });
-        auxButton = button("", () -> {
-            if (levelMode) clearZero(); else calibrateSound();
-        });
+        mainButton = button("", this::handleMainAction);
+        auxButton = button("", this::handleAuxAction);
         styleButton(mainButton, true);
         addPair(actions, mainButton, auxButton, dp(49));
         body.addView(actions);
         gap(body, 8);
-        if (!levelMode) {
+        if (mode == Mode.SOUND) {
             TextView reset = button("Reset readings", () -> {
                 resetSound();
                 refresh();
@@ -271,6 +316,40 @@ public final class MainActivity extends Activity implements SensorEventListener 
         note.setLineSpacing(dp(2), 1);
         body.addView(note);
         refresh();
+    }
+
+    private void styleTab(TextView tab, Mode tabMode) {
+        styleButton(tab, mode == tabMode);
+        tab.setSelected(mode == tabMode);
+    }
+
+    private void handleMainAction() {
+        switch (mode) {
+            case SOUND:
+                if (micActive) stopMic(); else requestMic();
+                break;
+            case LEVEL:
+                zeroLevel();
+                break;
+            case MOTION:
+                if (gpsActive) stopGps(); else requestGps();
+                break;
+        }
+    }
+
+    private void handleAuxAction() {
+        switch (mode) {
+            case SOUND:
+                calibrateSound();
+                break;
+            case LEVEL:
+                clearZero();
+                break;
+            case MOTION:
+                motion.resetPeak();
+                refresh();
+                break;
+        }
     }
 
     private LinearLayout metricCard(TextView value, String caption) {
@@ -289,7 +368,9 @@ public final class MainActivity extends Activity implements SensorEventListener 
 
     private void refresh() {
         if (status == null) return;
-        if (levelMode) {
+        if (mode == Mode.MOTION) {
+            refreshMotion();
+        } else if (mode == Mode.LEVEL) {
             boolean leveled = haveLevel && (edgeMode ? Math.abs(angleY) : Math.hypot(angleX, angleY)) <= .5;
             setText(status, gravitySensor == null ? "SENSOR UNAVAILABLE" : !haveLevel ? "READING SENSOR"
                 : (edgeMode ? "EDGE" : "SURFACE") + (leveled ? "  /  LEVEL" : "  /  TILTED"));
@@ -330,6 +411,96 @@ public final class MainActivity extends Activity implements SensorEventListener 
         return String.format(Locale.getDefault(), "%+.1f°", Math.abs(angle) < .05f ? 0 : angle);
     }
 
+    private void refreshMotion() {
+        float acceleration = motion.acceleration();
+        boolean hasSpeed = !Float.isNaN(motion.speed());
+        boolean hasAcceleration = !Float.isNaN(acceleration);
+        boolean gpsEnabled = isGpsEnabled();
+        setText(status, !gpsAvailable ? "GPS UNAVAILABLE" : !gpsEnabled ? "GPS DISABLED"
+            : !gpsActive ? "○  GPS METER OFF" : !hasSpeed ? "SEARCHING FOR GPS"
+            : !hasAcceleration ? "GPS  /  WAITING FOR NEXT FIX" : "●  GPS LIVE");
+        status.setTextColor(gpsActive && hasAcceleration ? RED : MUTED);
+        setText(metricOne, hasSpeed ? String.format(Locale.getDefault(), "%.1f km/h", motion.speed() * 3.6f) : "—");
+        setText(metricTwo, Float.isNaN(motion.peak()) ? "—"
+            : String.format(Locale.getDefault(), "%.1f %s", motion.peak(), ACCEL_UNITS));
+        setText(mainButton, gpsActive ? "Pause GPS" : gpsAvailable && !gpsEnabled ? "Enable location" : "Start GPS");
+        mainButton.setEnabled(gpsAvailable);
+        mainButton.setAlpha(gpsAvailable ? 1 : .5f);
+        setText(auxButton, "Reset peak");
+        setText(note, "GPS estimates acceleration from changes in speed. Positive means speeding up. Negative means slowing down.");
+        instrument.setContentDescription(hasAcceleration
+            ? "GPS acceleration " + accelerationText(acceleration, Locale.getDefault()) + " meters per second squared"
+            : "No GPS acceleration reading");
+    }
+
+    private String accelerationText(float value, Locale locale) {
+        if (Math.abs(value) < .05f) return String.format(locale, "%.1f", 0f);
+        return String.format(locale, "%+.1f", value);
+    }
+
+    private boolean hasPreciseLocation() {
+        return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean isGpsEnabled() {
+        return gpsAvailable && locations.isProviderEnabled(LocationManager.GPS_PROVIDER);
+    }
+
+    private void requestGps() {
+        if (!isGpsEnabled()) {
+            startActivity(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS));
+        } else if (hasPreciseLocation()) {
+            startGps();
+        } else if (prefs.getBoolean("askedGps", false) &&
+                !shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_FINE_LOCATION)) {
+            new AlertDialog.Builder(this).setTitle("Allow precise location")
+                .setMessage("Enable precise location for Field Meter to measure GPS speed.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Open settings", (dialog, which) ->
+                    startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", getPackageName(), null))))
+                .show();
+        } else {
+            requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.ACCESS_COARSE_LOCATION}, GPS_PERMISSION);
+        }
+    }
+
+    private void startGps() {
+        if (gpsActive || !isGpsEnabled() || !hasPreciseLocation()) return;
+        motion.clearFix();
+        try {
+            locations.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000, 0, gpsListener,
+                Looper.getMainLooper());
+            gpsActive = true;
+        } catch (SecurityException | IllegalArgumentException unavailable) {
+            Toast.makeText(this, "GPS unavailable. Check location settings and try again.", Toast.LENGTH_LONG).show();
+        }
+        refresh();
+    }
+
+    private void stopGps() {
+        if (!gpsActive) return;
+        gpsActive = false;
+        locations.removeUpdates(gpsListener);
+        handler.removeCallbacks(expireGpsFix);
+        motion.clearFix();
+        refresh();
+    }
+
+    private void receiveGpsFix(Location fix) {
+        if (!gpsActive || !foreground || !fix.hasSpeed()) return;
+        if (Build.VERSION.SDK_INT >= 26 && fix.hasSpeedAccuracy() &&
+                fix.getSpeedAccuracyMetersPerSecond() > 2f) return;
+        long fixTime = fix.getElapsedRealtimeNanos();
+        long ageMs = Math.max(0, (SystemClock.elapsedRealtimeNanos() - fixTime) / 1_000_000L);
+        if (ageMs >= GpsAcceleration.FIX_TIMEOUT_MS) return;
+        if (!motion.accept(fixTime, fix.getSpeed())) return;
+        handler.removeCallbacks(expireGpsFix);
+        handler.postDelayed(expireGpsFix, GpsAcceleration.FIX_TIMEOUT_MS - ageMs);
+        refresh();
+    }
+
     private void requestMic() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             startMic();
@@ -351,8 +522,15 @@ public final class MainActivity extends Activity implements SensorEventListener 
         super.onRequestPermissionsResult(request, permissions, grants);
         if (request == MIC_PERMISSION && grants.length != 0) {
             prefs.edit().putBoolean("askedMic", true).apply();
-            if (grants[0] == PackageManager.PERMISSION_GRANTED && !levelMode) {
+            if (grants[0] == PackageManager.PERMISSION_GRANTED && mode == Mode.SOUND) {
                 if (foreground) startMic(); else startAfterPermission = true;
+            }
+        } else if (request == GPS_PERMISSION && grants.length != 0 && mode == Mode.MOTION) {
+            prefs.edit().putBoolean("askedGps", true).apply();
+            if (hasPreciseLocation()) {
+                if (foreground) startGps(); else startGpsAfterPermission = true;
+            } else if (checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
+                Toast.makeText(this, "Choose precise location for GPS speed.", Toast.LENGTH_LONG).show();
             }
         }
     }
@@ -498,7 +676,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
     }
 
     @Override public void onSensorChanged(SensorEvent event) {
-        if (!levelMode || !foreground) return;
+        if (mode != Mode.LEVEL || !foreground) return;
         float mix = haveGravity ? .2f : 1f;
         for (int i = 0; i < gravity.length; i++) {
             gravity[i] += mix * (event.values[i] - gravity[i]);
@@ -570,8 +748,11 @@ public final class MainActivity extends Activity implements SensorEventListener 
         @Override protected void onDraw(Canvas canvas) {
             float width = getWidth();
             float height = getHeight();
-            if (levelMode) drawLevel(canvas, width, height);
-            else drawSound(canvas, width, height);
+            switch (mode) {
+                case SOUND: drawSound(canvas, width, height); break;
+                case LEVEL: drawLevel(canvas, width, height); break;
+                case MOTION: drawMotion(canvas, width, height); break;
+            }
         }
 
         private void dot(Canvas canvas, float x, float y, float radius, int color) {
@@ -589,7 +770,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
 
         private float advance(char glyph) {
             if (glyph == '.') return .22f;
-            if (glyph == '-') return .52f;
+            if (glyph == '-' || glyph == '+') return .52f;
             if (glyph == '°') return .38f;
             return .72f;
         }
@@ -622,8 +803,9 @@ public final class MainActivity extends Activity implements SensorEventListener 
             paint.setColor(LCD_INK);
             if (glyph == '.') {
                 canvas.drawRect(.055f, .87f, .16f, .975f, paint);
-            } else if (glyph == '-') {
+            } else if (glyph == '-' || glyph == '+') {
                 drawSegment(canvas, .04f, .50f, .41f, false, true);
+                if (glyph == '+') drawSegment(canvas, .245f, .295f, .41f, true, true);
             } else if (glyph == '°') {
                 paint.setStyle(Paint.Style.STROKE);
                 paint.setStrokeWidth(.075f);
@@ -688,6 +870,22 @@ public final class MainActivity extends Activity implements SensorEventListener 
             paint.setStrokeCap(Paint.Cap.BUTT);
             text(canvas, "4 s ago", left, h * .97f, MUTED, Paint.Align.LEFT);
             text(canvas, "Now", right, h * .97f, MUTED, Paint.Align.RIGHT);
+        }
+
+        private void drawMotion(Canvas canvas, float w, float h) {
+            float acceleration = motion.acceleration();
+            boolean hasReading = !Float.isNaN(acceleration);
+            String value = hasReading ? accelerationText(acceleration, Locale.US) : "--.-";
+            watchDisplay(canvas, value, dp(3), h * .035f, w - dp(6), h * .45f, "GPS " + ACCEL_UNITS);
+            float left = dp(9), right = w - left;
+            int lastLit = hasReading ? Math.round(Math.max(-1f, Math.min(1f, acceleration / 8f)) * 12) : 0;
+            for (int tick = -12; tick <= 12; tick++) {
+                float x = left + (tick + 12) * (right - left) / 24;
+                boolean lit = hasReading && tick >= Math.min(0, lastLit) && tick <= Math.max(0, lastLit);
+                dot(canvas, x, h * .67f, dp(tick == 0 ? 4 : 3), lit ? (tick < 0 ? RED : WHITE) : LINE);
+            }
+            text(canvas, "Slowing down", left, h * .85f, MUTED, Paint.Align.LEFT);
+            text(canvas, "Speeding up", right, h * .85f, MUTED, Paint.Align.RIGHT);
         }
 
         private void drawLevel(Canvas canvas, float w, float h) {
