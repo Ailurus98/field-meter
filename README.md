@@ -1,10 +1,12 @@
 # Field Meter
 
-Field Meter combines sound, level, and GPS motion meters for Android. Its monochrome interface uses seven-segment watch digits.
+Field Meter combines sound, level, motion, and compass tools for Android. Its monochrome interface uses seven-segment watch digits.
 
 - **Sound** shows estimated dB SPL, average, peak, and a short history. Use **Calibrate** with a reference sound meter to calibrate for your phone.
 - **Level** checks flat surfaces and edges. Use **Set zero** to measure relative to a reference surface.
 - **Motion** uses changes in GPS speed to estimate acceleration and braking in m/s². It also shows GPS speed and peak acceleration magnitude. Tap **Start GPS** and allow precise location. It uses GPS only while this meter is running onscreen.
+- **Motion → Vibration** shows live and peak acceleration magnitude in m/s² without GPS. It uses the linear acceleration sensor when available, with a gravity-filtered accelerometer fallback.
+- **Compass** shows magnetic heading in degrees with a dotted dial and a red north marker. It requires a magnetometer.
 
 ## Install
 

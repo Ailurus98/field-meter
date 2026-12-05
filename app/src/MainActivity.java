@@ -40,7 +40,8 @@ public final class MainActivity extends Activity implements SensorEventListener 
     private static final int MIC_PERMISSION = 10;
     private static final int GPS_PERMISSION = 11;
     private static final String ACCEL_UNITS = "m/s²";
-    private enum Mode { SOUND, LEVEL, MOTION }
+    private enum Mode { SOUND, LEVEL, MOTION, COMPASS }
+    private static final String[] CARDINALS = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
     private final ExecutorService audioWorker = Executors.newSingleThreadExecutor();
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final GpsAcceleration motion = new GpsAcceleration();
@@ -52,12 +53,20 @@ public final class MainActivity extends Activity implements SensorEventListener 
     private final float[] history = new float[40];
     private final float[] gravity = new float[3];
     private LinearLayout root, body;
-    private TextView soundTab, levelTab, motionTab, status, metricOne, metricTwo, note, mainButton, auxButton;
+    private TextView soundTab, levelTab, motionTab, compassTab, status, metricOne, metricTwo, note, mainButton, auxButton;
     private InstrumentView instrument;
     private LocationManager locations;
     private Mode mode;
     private SensorManager sensors;
     private Sensor gravitySensor;
+    private Sensor magneticSensor, linearSensor, accelerometer, vibrationSensor;
+    private final float[] compassGravity = new float[3], magnetic = new float[3];
+    private final float[] rotation = new float[9], screenRotation = new float[9], orientation = new float[3];
+    private final float[] vibrationGravity = new float[3];
+    private boolean vibrationMode, compassListening, vibrationListening, haveCompassGravity, haveMagnetic;
+    private int magneticAccuracy = SensorManager.SENSOR_STATUS_ACCURACY_HIGH;
+    private float heading = Float.NaN, vibration = Float.NaN, vibrationPeak = Float.NaN;
+    private long lastVibrationSample, lastSensorRefresh;
     private SharedPreferences prefs;
     private boolean edgeMode, haveGravity, haveLevel, foreground, micActive, startAfterPermission;
     private boolean gpsAvailable, gpsActive, startGpsAfterPermission;
@@ -86,11 +95,15 @@ public final class MainActivity extends Activity implements SensorEventListener 
         zeroEdge = prefs.getFloat("zeroEdge", 0);
         mode = state == null ? Mode.SOUND : Mode.valueOf(state.getString("mode",
             state.getBoolean("level") ? Mode.LEVEL.name() : Mode.SOUND.name()));
+        vibrationMode = state != null && state.getBoolean("vibration");
         locations = getSystemService(LocationManager.class);
         gpsAvailable = locations != null && locations.getAllProviders().contains(LocationManager.GPS_PROVIDER);
         sensors = getSystemService(SensorManager.class);
         gravitySensor = sensors.getDefaultSensor(Sensor.TYPE_GRAVITY);
-        if (gravitySensor == null) gravitySensor = sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+        accelerometer = sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+        if (gravitySensor == null) gravitySensor = accelerometer;
+        magneticSensor = sensors.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD);
+        linearSensor = sensors.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION);
         Arrays.fill(history, Float.NaN);
 
         ScrollView scroll = new ScrollView(this);
@@ -127,9 +140,11 @@ public final class MainActivity extends Activity implements SensorEventListener 
         soundTab = button("Sound", () -> selectMode(Mode.SOUND));
         levelTab = button("Level", () -> selectMode(Mode.LEVEL));
         motionTab = button("Motion", () -> selectMode(Mode.MOTION));
-        addTab(tabs, soundTab, dp(8));
-        addTab(tabs, levelTab, dp(8));
-        addTab(tabs, motionTab, 0);
+        compassTab = button("Compass", () -> selectMode(Mode.COMPASS));
+        addTab(tabs, soundTab, dp(6));
+        addTab(tabs, levelTab, dp(6));
+        addTab(tabs, motionTab, dp(6));
+        addTab(tabs, compassTab, 0);
         root.addView(tabs);
         gap(root, 16);
         body = column();
@@ -139,6 +154,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
 
     @Override protected void onSaveInstanceState(Bundle out) {
         out.putString("mode", mode.name());
+        out.putBoolean("vibration", vibrationMode);
         super.onSaveInstanceState(out);
     }
 
@@ -147,9 +163,9 @@ public final class MainActivity extends Activity implements SensorEventListener 
         foreground = true;
         if (startAfterPermission && mode == Mode.SOUND) startMic();
         startAfterPermission = false;
-        if (startGpsAfterPermission && mode == Mode.MOTION) startGps();
+        if (startGpsAfterPermission && mode == Mode.MOTION && !vibrationMode) startGps();
         startGpsAfterPermission = false;
-        watchLevel();
+        watchSensors();
         if (mode == Mode.MOTION) refresh();
     }
 
@@ -157,12 +173,8 @@ public final class MainActivity extends Activity implements SensorEventListener 
         foreground = false;
         stopMic();
         stopGps();
-        sensors.unregisterListener(this);
-        if (mode == Mode.LEVEL) {
-            haveLevel = false;
-            haveGravity = false;
-            refresh();
-        }
+        stopSensors();
+        refresh();
         super.onPause();
     }
 
@@ -237,6 +249,8 @@ public final class MainActivity extends Activity implements SensorEventListener 
 
     private void addTab(LinearLayout tabs, TextView tab, int margin) {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(48), 1);
+        tab.setTextSize(12);
+        tab.setPadding(dp(2), dp(4), dp(2), dp(4));
         params.rightMargin = margin;
         tabs.addView(tab, params);
     }
@@ -245,20 +259,52 @@ public final class MainActivity extends Activity implements SensorEventListener 
         if (selected == mode) return;
         stopMic();
         stopGps();
-        sensors.unregisterListener(this);
-        haveGravity = false;
-        haveLevel = false;
+        stopSensors();
         mode = selected;
         showMode();
-        watchLevel();
+        watchSensors();
     }
 
-    private void watchLevel() {
-        if (foreground && mode == Mode.LEVEL && gravitySensor != null) {
+    private void selectMotionMode(boolean selected) {
+        if (selected == vibrationMode) return;
+        stopGps();
+        stopSensors();
+        vibrationMode = selected;
+        showMode();
+        watchSensors();
+    }
+
+    private void stopSensors() {
+        sensors.unregisterListener(this);
+        haveGravity = haveLevel = haveCompassGravity = haveMagnetic = false;
+        heading = vibration = Float.NaN;
+        compassListening = vibrationListening = false;
+        lastVibrationSample = lastSensorRefresh = 0;
+        magneticAccuracy = SensorManager.SENSOR_STATUS_ACCURACY_HIGH;
+    }
+
+    private void watchSensors() {
+        if (!foreground) return;
+        if (mode == Mode.LEVEL && gravitySensor != null) {
             if (!sensors.registerListener(this, gravitySensor, SensorManager.SENSOR_DELAY_UI)) {
                 gravitySensor = null;
                 refresh();
             }
+        } else if (mode == Mode.COMPASS) {
+            compassListening = gravitySensor != null && magneticSensor != null
+                && sensors.registerListener(this, gravitySensor, SensorManager.SENSOR_DELAY_UI)
+                && sensors.registerListener(this, magneticSensor, SensorManager.SENSOR_DELAY_UI);
+            if (!compassListening) sensors.unregisterListener(this);
+            refresh();
+        } else if (mode == Mode.MOTION && vibrationMode) {
+            vibrationSensor = linearSensor;
+            vibrationListening = vibrationSensor != null
+                && sensors.registerListener(this, vibrationSensor, SensorManager.SENSOR_DELAY_GAME);
+            if (!vibrationListening && accelerometer != null) {
+                vibrationSensor = accelerometer;
+                vibrationListening = sensors.registerListener(this, vibrationSensor, SensorManager.SENSOR_DELAY_GAME);
+            }
+            refresh();
         }
     }
 
@@ -266,7 +312,20 @@ public final class MainActivity extends Activity implements SensorEventListener 
         styleTab(soundTab, Mode.SOUND);
         styleTab(levelTab, Mode.LEVEL);
         styleTab(motionTab, Mode.MOTION);
+        styleTab(compassTab, Mode.COMPASS);
         body.removeAllViews();
+        if (mode == Mode.MOTION) {
+            LinearLayout choices = row();
+            TextView gps = button("GPS", () -> selectMotionMode(false));
+            TextView vibrationChoice = button("Vibration", () -> selectMotionMode(true));
+            gps.setSelected(!vibrationMode);
+            vibrationChoice.setSelected(vibrationMode);
+            styleButton(gps, !vibrationMode);
+            styleButton(vibrationChoice, vibrationMode);
+            addPair(choices, gps, vibrationChoice, dp(48));
+            body.addView(choices);
+            gap(body, 10);
+        }
 
         LinearLayout panel = column();
         panel.setPadding(dp(16), dp(16), dp(16), dp(12));
@@ -279,6 +338,22 @@ public final class MainActivity extends Activity implements SensorEventListener 
         panel.addView(instrument, new LinearLayout.LayoutParams(-1, dp(height)));
         body.addView(panel);
         gap(body, 10);
+        if (mode == Mode.COMPASS) {
+            addNote();
+            refresh();
+            return;
+        }
+        if (mode == Mode.MOTION && vibrationMode) {
+            metricTwo = label("", 14, WHITE, true);
+            body.addView(metricCard(metricTwo, "PEAK MAGNITUDE"));
+            gap(body, 14);
+            auxButton = button("Reset peak", this::handleAuxAction);
+            body.addView(auxButton, new LinearLayout.LayoutParams(-1, dp(49)));
+            gap(body, 8);
+            addNote();
+            refresh();
+            return;
+        }
 
         LinearLayout metrics = row();
         metricOne = label("", 14, WHITE, true);
@@ -311,11 +386,15 @@ public final class MainActivity extends Activity implements SensorEventListener 
             body.addView(reset, new LinearLayout.LayoutParams(-1, dp(46)));
             gap(body, 9);
         }
+        addNote();
+        refresh();
+    }
+
+    private void addNote() {
         note = label("", 12, MUTED, false);
         note.setPadding(dp(2), dp(1), dp(2), dp(2));
         note.setLineSpacing(dp(2), 1);
         body.addView(note);
-        refresh();
     }
 
     private void styleTab(TextView tab, Mode tabMode) {
@@ -346,7 +425,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 clearZero();
                 break;
             case MOTION:
-                motion.resetPeak();
+                if (vibrationMode) vibrationPeak = Float.NaN; else motion.resetPeak();
                 refresh();
                 break;
         }
@@ -368,7 +447,11 @@ public final class MainActivity extends Activity implements SensorEventListener 
 
     private void refresh() {
         if (status == null) return;
-        if (mode == Mode.MOTION) {
+        if (mode == Mode.COMPASS) {
+            refreshCompass();
+        } else if (mode == Mode.MOTION && vibrationMode) {
+            refreshVibration();
+        } else if (mode == Mode.MOTION) {
             refreshMotion();
         } else if (mode == Mode.LEVEL) {
             boolean leveled = haveLevel && (edgeMode ? Math.abs(angleY) : Math.hypot(angleX, angleY)) <= .5;
@@ -409,6 +492,35 @@ public final class MainActivity extends Activity implements SensorEventListener 
 
     private String degrees(float angle) {
         return String.format(Locale.getDefault(), "%+.1f°", Math.abs(angle) < .05f ? 0 : angle);
+    }
+
+    private void refreshCompass() {
+        boolean hasHeading = !Float.isNaN(heading);
+        setText(status, !foreground ? "COMPASS PAUSED" : !compassListening ? "COMPASS UNAVAILABLE"
+            : magneticAccuracy <= SensorManager.SENSOR_STATUS_ACCURACY_LOW ? "CHECK MAGNETIC ACCURACY"
+            : hasHeading ? "●  COMPASS LIVE" : "READING SENSORS");
+        status.setTextColor(hasHeading ? RED : MUTED);
+        setText(note, "Hold the phone flat and keep it away from magnets and large metal objects.");
+        instrument.setContentDescription(hasHeading
+            ? "Magnetic heading " + Math.round(heading) % 360 + " degrees " + cardinal()
+            : "No compass heading");
+    }
+
+    private String cardinal() {
+        return CARDINALS[Math.round(heading / 45f) % CARDINALS.length];
+    }
+
+    private void refreshVibration() {
+        boolean hasReading = !Float.isNaN(vibration);
+        setText(status, !foreground ? "VIBRATION PAUSED" : !vibrationListening ? "MOTION SENSOR UNAVAILABLE"
+            : hasReading ? "●  VIBRATION LIVE" : "READING SENSOR");
+        status.setTextColor(hasReading ? RED : MUTED);
+        setText(metricTwo, Float.isNaN(vibrationPeak) ? "—"
+            : String.format(Locale.getDefault(), "%.2f %s", vibrationPeak, ACCEL_UNITS));
+        setText(note, "Shows acceleration across all three axes with gravity removed. Place the phone on a surface to measure its vibration.");
+        instrument.setContentDescription(hasReading
+            ? String.format(Locale.getDefault(), "Vibration %.2f meters per second squared", vibration)
+            : "No vibration reading");
     }
 
     private void refreshMotion() {
@@ -467,7 +579,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
     }
 
     private void startGps() {
-        if (gpsActive || !isGpsEnabled() || !hasPreciseLocation()) return;
+        if (vibrationMode || gpsActive || !isGpsEnabled() || !hasPreciseLocation()) return;
         motion.clearFix();
         try {
             locations.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000, 0, gpsListener,
@@ -525,7 +637,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
             if (grants[0] == PackageManager.PERMISSION_GRANTED && mode == Mode.SOUND) {
                 if (foreground) startMic(); else startAfterPermission = true;
             }
-        } else if (request == GPS_PERMISSION && grants.length != 0 && mode == Mode.MOTION) {
+        } else if (request == GPS_PERMISSION && grants.length != 0 && mode == Mode.MOTION && !vibrationMode) {
             prefs.edit().putBoolean("askedGps", true).apply();
             if (hasPreciseLocation()) {
                 if (foreground) startGps(); else startGpsAfterPermission = true;
@@ -676,7 +788,71 @@ public final class MainActivity extends Activity implements SensorEventListener 
     }
 
     @Override public void onSensorChanged(SensorEvent event) {
-        if (mode != Mode.LEVEL || !foreground) return;
+        if (!foreground) return;
+        if (mode == Mode.COMPASS && compassListening) {
+            measureCompass(event);
+        } else if (mode == Mode.MOTION && vibrationMode && vibrationListening && event.sensor == vibrationSensor) {
+            measureVibration(event);
+        } else if (mode == Mode.LEVEL && event.sensor == gravitySensor) {
+            measureLevel(event);
+        }
+    }
+
+    private void measureCompass(SensorEvent event) {
+        if (event.sensor == gravitySensor) {
+            System.arraycopy(event.values, 0, compassGravity, 0, 3);
+            haveCompassGravity = true;
+        } else if (event.sensor == magneticSensor) {
+            System.arraycopy(event.values, 0, magnetic, 0, 3);
+            haveMagnetic = true;
+        }
+        if (!haveCompassGravity || !haveMagnetic) return;
+        heading = Float.NaN;
+        if (SensorManager.getRotationMatrix(rotation, null, compassGravity, magnetic)) {
+            float[] matrix = rotation;
+            int screen = getWindowManager().getDefaultDisplay().getRotation();
+            if (screen != Surface.ROTATION_0) {
+                int[] x = {SensorManager.AXIS_X, SensorManager.AXIS_Y, SensorManager.AXIS_MINUS_X, SensorManager.AXIS_MINUS_Y};
+                int[] y = {SensorManager.AXIS_Y, SensorManager.AXIS_MINUS_X, SensorManager.AXIS_MINUS_Y, SensorManager.AXIS_X};
+                if (SensorManager.remapCoordinateSystem(rotation, x[screen], y[screen], screenRotation)) matrix = screenRotation;
+            }
+            float angle = (float) Math.toDegrees(SensorManager.getOrientation(matrix, orientation)[0]);
+            heading = (angle + 360f) % 360f;
+        }
+        refreshSensorReading();
+    }
+
+    private void measureVibration(SensorEvent event) {
+        float energy = 0;
+        long previousSample = lastVibrationSample;
+        lastVibrationSample = event.timestamp;
+        if (vibrationSensor == accelerometer && previousSample == 0) {
+            System.arraycopy(event.values, 0, vibrationGravity, 0, 3);
+            return;
+        }
+        float seconds = Math.max(0, (event.timestamp - previousSample) / 1_000_000_000f);
+        float mix = seconds / (.8f + seconds);
+        for (int i = 0; i < 3; i++) {
+            float axis = event.values[i];
+            if (vibrationSensor == accelerometer) {
+                vibrationGravity[i] += mix * (axis - vibrationGravity[i]);
+                axis -= vibrationGravity[i];
+            }
+            energy += axis * axis;
+        }
+        vibration = (float) Math.sqrt(energy);
+        vibrationPeak = Float.isNaN(vibrationPeak) ? vibration : Math.max(vibrationPeak, vibration);
+        refreshSensorReading();
+    }
+
+    private void refreshSensorReading() {
+        long now = SystemClock.uptimeMillis();
+        if (now - lastSensorRefresh < 100) return;
+        lastSensorRefresh = now;
+        refresh();
+    }
+
+    private void measureLevel(SensorEvent event) {
         float mix = haveGravity ? .2f : 1f;
         for (int i = 0; i < gravity.length; i++) {
             gravity[i] += mix * (event.values[i] - gravity[i]);
@@ -705,7 +881,12 @@ public final class MainActivity extends Activity implements SensorEventListener 
         return bearing - 90 * Math.round(bearing / 90);
     }
 
-    @Override public void onAccuracyChanged(Sensor sensor, int accuracy) { }
+    @Override public void onAccuracyChanged(Sensor sensor, int accuracy) {
+        if (mode == Mode.COMPASS && sensor == magneticSensor) {
+            magneticAccuracy = accuracy;
+            refresh();
+        }
+    }
 
     private void zeroLevel() {
         if (!haveLevel) return;
@@ -751,7 +932,10 @@ public final class MainActivity extends Activity implements SensorEventListener 
             switch (mode) {
                 case SOUND: drawSound(canvas, width, height); break;
                 case LEVEL: drawLevel(canvas, width, height); break;
-                case MOTION: drawMotion(canvas, width, height); break;
+                case MOTION:
+                    if (vibrationMode) drawVibration(canvas, width, height); else drawMotion(canvas, width, height);
+                    break;
+                case COMPASS: drawCompass(canvas, width, height); break;
             }
         }
 
@@ -870,6 +1054,44 @@ public final class MainActivity extends Activity implements SensorEventListener 
             paint.setStrokeCap(Paint.Cap.BUTT);
             text(canvas, "4 s ago", left, h * .97f, MUTED, Paint.Align.LEFT);
             text(canvas, "Now", right, h * .97f, MUTED, Paint.Align.RIGHT);
+        }
+
+        private void drawCompass(Canvas canvas, float w, float h) {
+            boolean live = !Float.isNaN(heading);
+            float x = w / 2, y = h * .33f, radius = Math.min(w * .32f, h * .25f);
+            float angle = live ? heading : 0;
+            for (int i = 0; i < 60; i++) {
+                double radians = Math.toRadians(i * 6 - angle);
+                float tickX = x + (float) Math.sin(radians) * radius;
+                float tickY = y - (float) Math.cos(radians) * radius;
+                dot(canvas, tickX, tickY, dp(i == 0 ? 4 : i % 5 == 0 ? 3 : 1.5f),
+                    i == 0 && live ? RED : i % 5 == 0 ? MUTED : LINE);
+            }
+            for (int i = 0; i < 4; i++) {
+                double radians = Math.toRadians(i * 90 - angle);
+                float labelRadius = radius * .67f;
+                text(canvas, CARDINALS[i * 2], x + (float) Math.sin(radians) * labelRadius,
+                    y - (float) Math.cos(radians) * labelRadius + dp(4),
+                    i == 0 && live ? RED : WHITE, Paint.Align.CENTER);
+            }
+            dot(canvas, x, y - radius - dp(9), dp(2), WHITE);
+            String value = live ? String.format(Locale.US, "%03d°", Math.round(heading) % 360) : "---°";
+            watchDisplay(canvas, value, w * .08f, h * .65f, w * .84f, h * .34f,
+                live ? "MAGNETIC  " + cardinal() : "MAGNETIC HEADING");
+        }
+
+        private void drawVibration(Canvas canvas, float w, float h) {
+            boolean live = !Float.isNaN(vibration);
+            String value = live ? String.format(Locale.US, "%.2f", vibration) : "--.--";
+            watchDisplay(canvas, value, dp(3), h * .035f, w - dp(6), h * .45f, ACCEL_UNITS);
+            float left = dp(9), right = w - left;
+            int lit = live ? Math.round(Math.min(20, vibration)) : 0;
+            for (int i = 0; i <= 20; i++) {
+                dot(canvas, left + i * (right - left) / 20, h * .67f, dp(3),
+                    live && i <= lit ? (i >= 15 ? RED : WHITE) : LINE);
+            }
+            text(canvas, "0", left, h * .85f, MUTED, Paint.Align.LEFT);
+            text(canvas, "20 " + ACCEL_UNITS, right, h * .85f, MUTED, Paint.Align.RIGHT);
         }
 
         private void drawMotion(Canvas canvas, float w, float h) {
