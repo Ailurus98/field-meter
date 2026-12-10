@@ -69,7 +69,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
     private long lastVibrationSample, lastSensorRefresh;
     private SharedPreferences prefs;
     private boolean edgeMode, haveGravity, haveLevel, foreground, micActive, startAfterPermission;
-    private boolean gpsAvailable, gpsActive, startGpsAfterPermission;
+    private boolean gpsAvailable, gpsActive, gpsManuallyPaused;
     private float displayedSpeed = Float.NaN;
     private long speedFixTime;
     private boolean speedFromGps, preliminarySpeed;
@@ -101,6 +101,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         mode = state == null ? Mode.SOUND : Mode.valueOf(state.getString("mode",
             state.getBoolean("level") ? Mode.LEVEL.name() : Mode.SOUND.name()));
         vibrationMode = state != null && state.getBoolean("vibration");
+        gpsManuallyPaused = state != null && state.getBoolean("gpsManuallyPaused");
         locations = getSystemService(LocationManager.class);
         gpsAvailable = locations != null && locations.getAllProviders().contains(LocationManager.GPS_PROVIDER);
         sensors = getSystemService(SensorManager.class);
@@ -160,6 +161,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
     @Override protected void onSaveInstanceState(Bundle out) {
         out.putString("mode", mode.name());
         out.putBoolean("vibration", vibrationMode);
+        out.putBoolean("gpsManuallyPaused", gpsManuallyPaused);
         super.onSaveInstanceState(out);
     }
 
@@ -168,8 +170,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         foreground = true;
         if (startAfterPermission && mode == Mode.SOUND) startMic();
         startAfterPermission = false;
-        if (startGpsAfterPermission && mode == Mode.MOTION && !vibrationMode) startGps();
-        startGpsAfterPermission = false;
+        startGpsIfViewing();
         watchSensors();
         if (mode == Mode.MOTION) refresh();
     }
@@ -267,6 +268,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         mode = selected;
         showMode();
         watchSensors();
+        startGpsOnEntry();
     }
 
     private void selectMotionMode(boolean selected) {
@@ -275,6 +277,17 @@ public final class MainActivity extends Activity implements SensorEventListener 
         vibrationMode = selected;
         showMode();
         watchSensors();
+        startGpsOnEntry();
+    }
+
+    private void startGpsOnEntry() {
+        if (mode != Mode.MOTION || vibrationMode) return;
+        gpsManuallyPaused = false;
+        startGpsIfViewing();
+    }
+
+    private void startGpsIfViewing() {
+        if (mode == Mode.MOTION && !vibrationMode && !gpsManuallyPaused) startGps();
     }
 
     private void stopSensors() {
@@ -414,7 +427,13 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 zeroLevel();
                 break;
             case MOTION:
-                if (gpsActive) stopGps(); else requestGps();
+                if (gpsActive) {
+                    gpsManuallyPaused = true;
+                    stopGps();
+                } else {
+                    gpsManuallyPaused = false;
+                    requestGps();
+                }
                 break;
         }
     }
@@ -582,7 +601,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
     }
 
     private void startGps() {
-        if (vibrationMode || gpsActive || !isGpsEnabled() || !hasPreciseLocation()) return;
+        if (!foreground || gpsActive || !isGpsEnabled() || !hasPreciseLocation()) return;
         clearGpsFix();
         try {
             locations.requestLocationUpdates(LocationManager.GPS_PROVIDER, 500, 0, gpsListener,
@@ -683,7 +702,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         } else if (request == GPS_PERMISSION && grants.length != 0 && mode == Mode.MOTION && !vibrationMode) {
             prefs.edit().putBoolean("askedGps", true).apply();
             if (hasPreciseLocation()) {
-                if (foreground) startGps(); else startGpsAfterPermission = true;
+                startGpsIfViewing();
             } else if (checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
                 Toast.makeText(this, "Choose precise location for GPS speed.", Toast.LENGTH_LONG).show();
             }
