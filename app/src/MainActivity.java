@@ -46,8 +46,8 @@ public final class MainActivity extends Activity implements SensorEventListener 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final GpsAcceleration motion = new GpsAcceleration();
     private final Runnable expireGpsFix = () -> {
-        motion.clearFix();
-        refresh();
+        clearGpsFix();
+        refreshGps();
     };
     private final Typeface mono = Typeface.create("monospace", Typeface.NORMAL);
     private final float[] history = new float[40];
@@ -70,6 +70,9 @@ public final class MainActivity extends Activity implements SensorEventListener 
     private SharedPreferences prefs;
     private boolean edgeMode, haveGravity, haveLevel, foreground, micActive, startAfterPermission;
     private boolean gpsAvailable, gpsActive, startGpsAfterPermission;
+    private float displayedSpeed = Float.NaN;
+    private long speedFixTime;
+    private boolean speedFromGps, preliminarySpeed;
     private float rawX, rawY, angleX, angleY, zeroX, zeroY, zeroEdge;
     private int historyAt, samples;
     private float current = Float.NaN, peak = Float.NaN, offset = Float.NaN;
@@ -77,7 +80,9 @@ public final class MainActivity extends Activity implements SensorEventListener 
     private volatile int captureGeneration;
     private final LocationListener gpsListener = new LocationListener() {
         @Override public void onLocationChanged(Location fix) { receiveGpsFix(fix); }
-        @Override public void onProviderDisabled(String provider) { stopGps(); }
+        @Override public void onProviderDisabled(String provider) {
+            if (LocationManager.GPS_PROVIDER.equals(provider)) stopGps();
+        }
         @Override public void onProviderEnabled(String provider) { }
         @Override public void onStatusChanged(String provider, int status, Bundle extras) { }
     };
@@ -258,7 +263,6 @@ public final class MainActivity extends Activity implements SensorEventListener 
     private void selectMode(Mode selected) {
         if (selected == mode) return;
         stopMic();
-        stopGps();
         stopSensors();
         mode = selected;
         showMode();
@@ -267,7 +271,6 @@ public final class MainActivity extends Activity implements SensorEventListener 
 
     private void selectMotionMode(boolean selected) {
         if (selected == vibrationMode) return;
-        stopGps();
         stopSensors();
         vibrationMode = selected;
         showMode();
@@ -366,7 +369,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 addPair(metrics, metricCard(metricOne, "X TILT"), metricCard(metricTwo, "Y / EDGE TILT"), -2);
                 break;
             case MOTION:
-                addPair(metrics, metricCard(metricOne, "GPS SPEED"), metricCard(metricTwo, "PEAK MAGNITUDE"), -2);
+                addPair(metrics, metricCard(metricOne, "ACCELERATION"), metricCard(metricTwo, "PEAK MAGNITUDE"), -2);
                 break;
         }
         body.addView(metrics);
@@ -525,24 +528,24 @@ public final class MainActivity extends Activity implements SensorEventListener 
 
     private void refreshMotion() {
         float acceleration = motion.acceleration();
-        boolean hasSpeed = !Float.isNaN(motion.speed());
+        boolean hasSpeed = !Float.isNaN(displayedSpeed);
         boolean hasAcceleration = !Float.isNaN(acceleration);
         boolean gpsEnabled = isGpsEnabled();
         setText(status, !gpsAvailable ? "GPS UNAVAILABLE" : !gpsEnabled ? "GPS DISABLED"
             : !gpsActive ? "○  GPS METER OFF" : !hasSpeed ? "SEARCHING FOR GPS"
-            : !hasAcceleration ? "GPS  /  WAITING FOR NEXT FIX" : "●  GPS LIVE");
-        status.setTextColor(gpsActive && hasAcceleration ? RED : MUTED);
-        setText(metricOne, hasSpeed ? String.format(Locale.getDefault(), "%.1f km/h", motion.speed() * 3.6f) : "—");
+            : !speedFromGps ? "●  LOCATION ESTIMATE" : preliminarySpeed ? "●  GPS  /  LOW ACCURACY" : "●  GPS LIVE");
+        status.setTextColor(gpsActive && hasSpeed ? RED : MUTED);
+        setText(metricOne, hasAcceleration ? accelerationText(acceleration, Locale.getDefault()) + " " + ACCEL_UNITS : "—");
         setText(metricTwo, Float.isNaN(motion.peak()) ? "—"
             : String.format(Locale.getDefault(), "%.1f %s", motion.peak(), ACCEL_UNITS));
         setText(mainButton, gpsActive ? "Pause GPS" : gpsAvailable && !gpsEnabled ? "Enable location" : "Start GPS");
         mainButton.setEnabled(gpsAvailable);
         mainButton.setAlpha(gpsAvailable ? 1 : .5f);
         setText(auxButton, "Reset peak");
-        setText(note, "GPS estimates acceleration from changes in speed. Positive means speeding up. Negative means slowing down.");
-        instrument.setContentDescription(hasAcceleration
-            ? "GPS acceleration " + accelerationText(acceleration, Locale.getDefault()) + " meters per second squared"
-            : "No GPS acceleration reading");
+        setText(note, "GPS keeps running while you use other tools in Field Meter. Tap Pause GPS to stop it.");
+        instrument.setContentDescription(hasSpeed
+            ? String.format(Locale.getDefault(), "Speed %.1f kilometers per hour", displayedSpeed * 3.6f)
+            : "No speed reading");
     }
 
     private String accelerationText(float value, Locale locale) {
@@ -580,15 +583,28 @@ public final class MainActivity extends Activity implements SensorEventListener 
 
     private void startGps() {
         if (vibrationMode || gpsActive || !isGpsEnabled() || !hasPreciseLocation()) return;
-        motion.clearFix();
+        clearGpsFix();
         try {
-            locations.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000, 0, gpsListener,
+            locations.requestLocationUpdates(LocationManager.GPS_PROVIDER, 500, 0, gpsListener,
                 Looper.getMainLooper());
             gpsActive = true;
         } catch (SecurityException | IllegalArgumentException unavailable) {
             Toast.makeText(this, "GPS unavailable. Check location settings and try again.", Toast.LENGTH_LONG).show();
         }
-        refresh();
+        if (gpsActive) {
+            // Give the display a fresh cached speed while the satellite receiver acquires a fix.
+            try {
+                receiveGpsFix(locations.getLastKnownLocation(LocationManager.GPS_PROVIDER));
+                if (Build.VERSION.SDK_INT >= 31 && locations.isProviderEnabled(LocationManager.FUSED_PROVIDER)) {
+                    locations.requestLocationUpdates(LocationManager.FUSED_PROVIDER, 1000, 0, gpsListener,
+                        Looper.getMainLooper());
+                    receiveGpsFix(locations.getLastKnownLocation(LocationManager.FUSED_PROVIDER));
+                }
+            } catch (SecurityException | IllegalArgumentException unavailable) {
+                // GPS updates are already registered. The faster startup path is optional.
+            }
+        }
+        refreshGps();
     }
 
     private void stopGps() {
@@ -596,21 +612,48 @@ public final class MainActivity extends Activity implements SensorEventListener 
         gpsActive = false;
         locations.removeUpdates(gpsListener);
         handler.removeCallbacks(expireGpsFix);
+        clearGpsFix();
+        refreshGps();
+    }
+
+    private void clearGpsFix() {
         motion.clearFix();
-        refresh();
+        displayedSpeed = Float.NaN;
+        speedFixTime = 0;
+        speedFromGps = preliminarySpeed = false;
+    }
+
+    private void refreshGps() {
+        if (mode == Mode.MOTION && !vibrationMode) refresh();
     }
 
     private void receiveGpsFix(Location fix) {
-        if (!gpsActive || !foreground || !fix.hasSpeed()) return;
-        if (Build.VERSION.SDK_INT >= 26 && fix.hasSpeedAccuracy() &&
-                fix.getSpeedAccuracyMetersPerSecond() > 2f) return;
+        if (!gpsActive || !foreground || fix == null || !fix.hasSpeed()) return;
+        float speed = fix.getSpeed();
+        if (!(speed >= 0) || Float.isInfinite(speed)) return;
+        boolean satellite = LocationManager.GPS_PROVIDER.equals(fix.getProvider());
         long fixTime = fix.getElapsedRealtimeNanos();
-        long ageMs = Math.max(0, (SystemClock.elapsedRealtimeNanos() - fixTime) / 1_000_000L);
-        if (ageMs >= GpsAcceleration.FIX_TIMEOUT_MS) return;
-        if (!motion.accept(fixTime, fix.getSpeed())) return;
+        long now = SystemClock.elapsedRealtimeNanos();
+        long ageMs = Math.max(0, (now - fixTime) / 1_000_000L);
+        if (fixTime <= 0 || ageMs >= GpsAcceleration.FIX_TIMEOUT_MS) return;
+        float uncertainty = Build.VERSION.SDK_INT >= 26 && fix.hasSpeedAccuracy()
+            ? fix.getSpeedAccuracyMetersPerSecond() : 0f;
+        if (uncertainty > 5f) return;
+        boolean freshSpeed = now - speedFixTime < GpsAcceleration.FIX_TIMEOUT_MS * 1_000_000L;
+        if (!satellite && speedFromGps && freshSpeed) return;
+        if (satellite == speedFromGps && fixTime <= speedFixTime) return;
+        displayedSpeed = speed;
+        speedFixTime = fixTime;
+        speedFromGps = satellite;
+        preliminarySpeed = uncertainty > 2f;
+        if (satellite && !preliminarySpeed) {
+            motion.accept(fixTime, speed);
+        } else {
+            motion.clearFix();
+        }
         handler.removeCallbacks(expireGpsFix);
         handler.postDelayed(expireGpsFix, GpsAcceleration.FIX_TIMEOUT_MS - ageMs);
-        refresh();
+        refreshGps();
     }
 
     private void requestMic() {
@@ -1097,8 +1140,8 @@ public final class MainActivity extends Activity implements SensorEventListener 
         private void drawMotion(Canvas canvas, float w, float h) {
             float acceleration = motion.acceleration();
             boolean hasReading = !Float.isNaN(acceleration);
-            String value = hasReading ? accelerationText(acceleration, Locale.US) : "--.-";
-            watchDisplay(canvas, value, dp(3), h * .035f, w - dp(6), h * .45f, "GPS " + ACCEL_UNITS);
+            String value = Float.isNaN(displayedSpeed) ? "--.-" : String.format(Locale.US, "%.1f", displayedSpeed * 3.6f);
+            watchDisplay(canvas, value, dp(3), h * .035f, w - dp(6), h * .45f, "km/h");
             float left = dp(9), right = w - left;
             int lastLit = hasReading ? Math.round(Math.max(-1f, Math.min(1f, acceleration / 8f)) * 12) : 0;
             for (int tick = -12; tick <= 12; tick++) {
