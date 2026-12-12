@@ -6,7 +6,7 @@ import android.location.GnssStatus;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import android.app.Activity;
-import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -53,7 +53,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         clearGpsFix();
         refreshGps();
     };
-    private final Typeface mono = Typeface.create("monospace", Typeface.NORMAL);
+    private final Typeface uiFont = Typeface.create("sans-serif", Typeface.NORMAL);
     private final float[] history = new float[40];
     private final float[] gravity = new float[3];
     private LinearLayout root, body;
@@ -116,6 +116,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         linearSensor = sensors.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION);
         Arrays.fill(history, Float.NaN);
 
+        haptics = prefs.getBoolean("haptics", true);
         light = prefs.getBoolean("light", false);
         awake = prefs.getBoolean("awake", false);
         speedUnit = prefs.getInt("unit", 0);
@@ -191,13 +192,13 @@ public final class MainActivity extends Activity implements SensorEventListener 
         return new LinearLayout(this);
     }
 
-    private TextView label(String value, int size, int color, boolean monospace) {
+    private TextView label(String value, int size, int color) {
         TextView view = new TextView(this);
         view.setText(value);
-        view.setTextSize(size);
+        view.setTextSize(Math.max(13, size));
         view.setTextColor(color);
         view.setIncludeFontPadding(false);
-        if (monospace) view.setTypeface(mono);
+        view.setTypeface(uiFont);
         return view;
     }
 
@@ -217,14 +218,15 @@ public final class MainActivity extends Activity implements SensorEventListener 
         TextView view = new Button(this);
         view.setAllCaps(false);
         view.setText(name);
-        view.setTextSize(13);
+        view.setTextSize(15);
         view.setLetterSpacing(0);
-        view.setTypeface(mono);
+        view.setMinWidth(0);
+        view.setTypeface(uiFont);
         view.setGravity(Gravity.CENTER);
         view.setPadding(dp(7), dp(4), dp(7), dp(4));
         view.setStateListAnimator(null);
         view.setOnClickListener(v -> {
-            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+            if (haptics) v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
             action.run();
         });
         styleButton(view, false);
@@ -339,7 +341,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         LinearLayout panel = column();
         panel.setPadding(dp(16), dp(16), dp(16), dp(12));
         panel.setBackground(shape(CARD, 27, LINE));
-        status = label("", 12, MUTED, true);
+        status = label("", 12, MUTED);
         panel.addView(status);
         gap(panel, 8);
         instrument = new InstrumentView();
@@ -360,7 +362,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
             split.addView(body, right);
         } else body.addView(panel);
         gap(body, 16);
-        details = label("", 13, WHITE, true);
+        details = label("", 13, WHITE);
         if (mode == Mode.LIGHT || mode == Mode.FIELD || mode == Mode.ANGLE || mode == Mode.SATELLITES) {
             body.addView(details);
             if (mode == Mode.ANGLE) action("Set reference", () -> { if (haveAngle) { reference = angle; extra = 0; } refresh(); });
@@ -387,7 +389,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
             return;
         }
         if (mode == Mode.MOTION && vibrationMode) {
-            metricTwo = label("", 14, WHITE, true);
+            metricTwo = label("", 14, WHITE);
             body.addView(metricCard(metricTwo, "PEAK MAGNITUDE"));
             gap(body, 20);
             auxButton = button("Reset peak", this::handleAuxAction);
@@ -402,8 +404,8 @@ public final class MainActivity extends Activity implements SensorEventListener 
         }
 
         LinearLayout metrics = row();
-        metricOne = label("", 14, WHITE, true);
-        metricTwo = label("", 14, WHITE, true);
+        metricOne = label("", 14, WHITE);
+        metricTwo = label("", 14, WHITE);
         switch (mode) {
             case SOUND:
                 addPair(metrics, metricCard(metricOne, "AVERAGE"), metricCard(metricTwo, "PEAK"), -2);
@@ -464,7 +466,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
     }
 
     private void addNote() {
-        note = label("", 12, MUTED, false);
+        note = label("", 12, MUTED);
         note.setPadding(dp(2), dp(6), dp(2), dp(6));
         note.setLineSpacing(dp(2), 1);
         body.addView(note);
@@ -509,7 +511,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         LinearLayout card = column();
         card.setPadding(dp(13), dp(12), dp(13), dp(12));
         card.setBackground(shape(CARD, 17, LINE));
-        card.addView(label(caption, 10, MUTED, true));
+        card.addView(label(caption, 10, MUTED));
         gap(card, 7);
         card.addView(value);
         return card;
@@ -646,13 +648,9 @@ public final class MainActivity extends Activity implements SensorEventListener 
             startGps();
         } else if (prefs.getBoolean("askedGps", false) &&
                 !shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_FINE_LOCATION)) {
-            new AlertDialog.Builder(this, light ? android.R.style.Theme_Material_Light_Dialog_Alert : android.R.style.Theme_Material_Dialog_Alert).setTitle("Allow precise location")
-                .setMessage("Enable precise location for Field Meter to measure GPS speed.")
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Open settings", (dialog, which) ->
-                    startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                        Uri.fromParts("package", getPackageName(), null))))
-                .show();
+            prompt("Allow precise location", "Enable precise location for Field Meter to measure GPS speed.", "Open settings", () ->
+                startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", getPackageName(), null))));
         } else {
             requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,
                 Manifest.permission.ACCESS_COARSE_LOCATION}, GPS_PERMISSION);
@@ -668,7 +666,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
             gpsActive = true;
             if (Build.VERSION.SDK_INT >= 24) listenSatellites();
         } catch (SecurityException | IllegalArgumentException unavailable) {
-            Toast.makeText(this, "GPS unavailable. Check location settings and try again.", Toast.LENGTH_LONG).show();
+            notice("GPS unavailable. Check location settings and try again.");
         }
         if (gpsActive) {
             // Give the display a fresh cached speed while the satellite receiver acquires a fix.
@@ -768,13 +766,9 @@ public final class MainActivity extends Activity implements SensorEventListener 
             startMic();
         } else if (prefs.getBoolean("askedMic", false) &&
                 !shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
-            new AlertDialog.Builder(this, light ? android.R.style.Theme_Material_Light_Dialog_Alert : android.R.style.Theme_Material_Dialog_Alert).setTitle("Allow microphone access")
-                .setMessage("Enable microphone access for Field Meter in Android Settings.")
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Open settings", (dialog, which) ->
-                    startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                        Uri.fromParts("package", getPackageName(), null))))
-                .show();
+            prompt("Allow microphone access", "Enable microphone access for Field Meter in Android Settings.", "Open settings", () ->
+                startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", getPackageName(), null))));
         } else {
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, MIC_PERMISSION);
         }
@@ -795,7 +789,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
             if (hasPreciseLocation()) {
                 startGpsIfViewing();
             } else if (checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
-                Toast.makeText(this, "Choose precise location for GPS speed.", Toast.LENGTH_LONG).show();
+                notice("Choose precise location for GPS speed.");
             }
         }
     }
@@ -883,8 +877,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
             runOnUiThread(() -> {
                 if (generation != captureGeneration) return;
                 stopMic();
-                Toast.makeText(this, "Microphone unavailable. Check permission and try again.",
-                    Toast.LENGTH_LONG).show();
+                notice("Microphone unavailable. Check permission and try again.");
             });
         } finally {
             if (recorder != null) recorder.release();
@@ -902,17 +895,74 @@ public final class MainActivity extends Activity implements SensorEventListener 
         Arrays.fill(history, Float.NaN);
     }
 
+    private TextView banner;
+    private void notice(String text) {
+        if (isFinishing() || isDestroyed()) return;
+        FrameLayout content = (FrameLayout) findViewById(android.R.id.content);
+        if (banner != null) content.removeView(banner);
+        TextView message = label(text,15,BLACK);
+        banner = message;
+        message.setPadding(dp(20),dp(14),dp(20),dp(14));
+        message.setBackground(shape(WHITE,22,0));
+        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);
+        params.setMargins(dp(20),0,dp(20),dp(28)+viewport.getPaddingBottom());
+        content.addView(message,params);
+        message.announceForAccessibility(text);
+        handler.postDelayed(() -> {
+            content.removeView(message);
+            if (banner == message) banner = null;
+        },3000);
+    }
+
+    private LinearLayout promptPanel(String title, String help) {
+        LinearLayout panel=column();
+        panel.setPadding(dp(22),dp(24),dp(22),dp(22));
+        panel.addView(label(title,22,WHITE));
+        gap(panel,12);
+        TextView copy=label(help,15,MUTED);
+        copy.setLineSpacing(dp(3),1);
+        panel.addView(copy);
+        gap(panel,20);
+        return panel;
+    }
+
+    private Dialog panelDialog(LinearLayout panel) {
+        Dialog dialog=new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        ScrollView page=new ScrollView(this);
+        page.addView(panel);
+        dialog.setContentView(page);
+        Window window=dialog.getWindow();
+        window.setBackgroundDrawable(shape(CARD,28,LINE));
+        window.setLayout(Math.min(dp(440),getResources().getDisplayMetrics().widthPixels-dp(36)),-2);
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        return dialog;
+    }
+
+    private void promptActions(LinearLayout panel,Dialog dialog,String title,Runnable confirm) {
+        gap(panel,12);
+        LinearLayout actions=row();
+        TextView primary=button(title,confirm);
+        styleButton(primary,true);
+        addPair(actions,button("Cancel",dialog::dismiss),primary,dp(54));
+        panel.addView(actions);
+    }
+
+    private void prompt(String title,String help,String action,Runnable confirm) {
+        LinearLayout panel=promptPanel(title,help);
+        Dialog dialog=panelDialog(panel);
+        promptActions(panel,dialog,action,() -> { dialog.dismiss(); confirm.run(); });
+        dialog.show();
+    }
+
     private void calibrateSound() {
         if (Float.isNaN(current) || current <= FLOOR_DB + 1) {
             if (!Float.isNaN(offset)) {
-                new AlertDialog.Builder(this, light ? android.R.style.Theme_Material_Light_Dialog_Alert : android.R.style.Theme_Material_Dialog_Alert).setTitle("Calibrate sound")
-                    .setMessage("Measure a steady sound before setting a reference.")
-                    .setNegativeButton("Cancel", null)
-                    .setPositiveButton("Reset calibration", (d, w) -> clearSoundCalibration())
-                    .show();
+                prompt("Calibrate sound", "Measure a steady sound before setting a reference.",
+                    "Reset calibration", this::clearSoundCalibration);
                 return;
             }
-            Toast.makeText(this, "Measure a steady sound first.", Toast.LENGTH_SHORT).show();
+            notice("Measure a steady sound first.");
             return;
         }
         float captured = samples > 0 && micActive ? recentAverage() : current;
@@ -922,15 +972,17 @@ public final class MainActivity extends Activity implements SensorEventListener 
         reference.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
         reference.setHint("Reference level in dB SPL");
         reference.setSingleLine();
-        LinearLayout inset = column();
-        inset.setPadding(dp(22), 0, dp(22), 0);
-        inset.addView(reference);
-        AlertDialog dialog = new AlertDialog.Builder(this, light ? android.R.style.Theme_Material_Light_Dialog_Alert : android.R.style.Theme_Material_Dialog_Alert).setTitle("Calibrate sound")
-            .setMessage("Use the reference meter’s reading for the same steady sound.")
-            .setView(inset).setPositiveButton("Apply", null)
-            .setNegativeButton("Cancel", null)
-            .setNeutralButton("Reset calibration", (d, w) -> clearSoundCalibration()).create();
-        dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+        reference.setTypeface(uiFont);
+        reference.setTextSize(17);
+        reference.setPadding(dp(16),dp(14),dp(16),dp(14));
+        reference.setBackground(shape(BLACK,16,LINE));
+        LinearLayout panel = promptPanel("Calibrate sound","Enter the reference meter reading for the same steady sound.");
+        panel.addView(reference);
+        TextView error = label("",14,RED);
+        error.setVisibility(View.GONE);
+        panel.addView(error);
+        Dialog dialog = panelDialog(panel);
+        promptActions(panel,dialog,"Apply",() -> {
             try {
                 float db = Float.parseFloat(reference.getText().toString().trim().replace(',', '.'));
                 if (Float.isNaN(db) || Float.isInfinite(db) || db < 0 || db > 160) throw new NumberFormatException();
@@ -939,9 +991,15 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 refresh();
                 dialog.dismiss();
             } catch (NumberFormatException invalid) {
-                reference.setError("Enter a reading from 0 to 160");
+                error.setText("Enter a reading from 0 to 160.");
+                error.setVisibility(View.VISIBLE);
             }
-        }));
+        });
+        gap(panel,12);
+        panel.addView(button("Reset calibration",() -> {
+            clearSoundCalibration();
+            dialog.dismiss();
+        }),-1,dp(50));
         dialog.show();
     }
 
@@ -1124,7 +1182,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         if (TripService.running) stopService(intent);
         else {
             if (!gpsActive) {
-                Toast.makeText(this,"Start GPS first",Toast.LENGTH_SHORT).show();
+                notice("Start GPS first");
                 return;
             }
             if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
@@ -1132,8 +1190,18 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 81);
                 return;
             }
-            if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent);
-            else startService(intent);
+            intent.putExtra("feedback", new android.os.ResultReceiver(handler) {
+                @Override protected void onReceiveResult(int code, Bundle data) {
+                    if (code != RESULT_OK) notice("Background GPS unavailable");
+                    refreshGps();
+                }
+            });
+            try {
+                if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent);
+                else startService(intent);
+            } catch (SecurityException | IllegalStateException denied) {
+                notice("Background GPS unavailable");
+            }
         }
         handler.postDelayed(this::refreshGps, 350);
     }
@@ -1153,12 +1221,13 @@ public final class MainActivity extends Activity implements SensorEventListener 
 
     @Override public void onConfigurationChanged(Configuration config) {
         super.onConfigurationChanged(config);
-        showMode();
+        if (settingsOpen) showSettings(0); else showMode();
     }
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         if (!intent.hasExtra("tool")) return;
+        settingsOpen = false;
         stopMic();
         stopSensors();
         vibrationMode = focusMode = spectrum = gForce = false;
@@ -1202,19 +1271,110 @@ public final class MainActivity extends Activity implements SensorEventListener 
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
 
+    private boolean settingsOpen, haptics;
+    private int previousScroll;
+
     private void settings() {
-        String[] names = {"Nothing Light", "Keep screen awake", "High contrast digits"};
-        new AlertDialog.Builder(this, light ? android.R.style.Theme_Material_Light_Dialog_Alert :
-                android.R.style.Theme_Material_Dialog_Alert)
-            .setTitle("Display")
-            .setMultiChoiceItems(names, new boolean[]{light, awake, darkDigits}, (dialog, item, checked) -> {
-                if (item == 0) light = checked;
-                if (item == 1) awake = checked;
-                if (item == 2) darkDigits = checked;
-                prefs.edit().putBoolean("light", light).putBoolean("awake", awake)
-                    .putBoolean("contrast", darkDigits).apply();
-                showMode();
-            }).setPositiveButton("Done", null).show();
+        previousScroll = scroll.getScrollY();
+        settingsOpen = true;
+        showSettings(0);
+    }
+
+    private void closeSettings() {
+        settingsOpen = false;
+        showMode();
+        scroll.post(() -> scroll.scrollTo(0, previousScroll));
+    }
+
+    private void showSettings(int y) {
+        applyTheme();
+        viewport.removeAllViews();
+        viewport.setBackgroundColor(BLACK);
+        LinearLayout header = row();
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(20),dp(12),dp(20),dp(12));
+        header.addView(label("Settings",28,WHITE),new LinearLayout.LayoutParams(0,-2,1));
+        header.addView(button("Done",this::closeSettings),dp(86),dp(48));
+        viewport.addView(header);
+        ScrollView page = new ScrollView(this);
+        viewport.addView(page,new LinearLayout.LayoutParams(-1,0,1));
+        LinearLayout list = column();
+        list.setPadding(dp(20),dp(12),dp(20),dp(28));
+        page.addView(list);
+        list.addView(label("Appearance",19,WHITE));
+        gap(list,14);
+        Runnable update = () -> {
+            prefs.edit().putBoolean("light",light).putBoolean("awake",awake)
+                .putBoolean("contrast",darkDigits).putBoolean("haptics",haptics)
+                .putInt("unit",speedUnit).apply();
+            showSettings(page.getScrollY());
+        };
+        LinearLayout themes = row();
+        TextView dark = button("Dark",() -> { light=false; update.run(); });
+        TextView bright = button("Light",() -> { light=true; update.run(); });
+        styleButton(dark,!light);
+        styleButton(bright,light);
+        dark.setSelected(!light);
+        bright.setSelected(light);
+        addPair(themes,dark,bright,dp(52));
+        list.addView(themes);
+        gap(list,16);
+        setting(list,"High contrast digits","Increase meter contrast and hide inactive segments.",
+            darkDigits,() -> { darkDigits=!darkDigits; update.run(); });
+        gap(list,26);
+        list.addView(label("Measurements",19,WHITE));
+        gap(list,14);
+        setting(list,"Keep screen awake","Prevent sleep while Field Meter is open.",
+            awake,() -> { awake=!awake; update.run(); });
+        setting(list,"Touch feedback","Vibrate briefly when tapping controls.",
+            haptics,() -> { haptics=!haptics; update.run(); });
+        gap(list,12);
+        list.addView(label("Speed units",17,WHITE));
+        gap(list,12);
+        LinearLayout choices = row();
+        for (int i=0;i<units.length;i++) {
+            int index=i;
+            TextView choice=button(units[i],() -> { speedUnit=index; update.run(); });
+            styleButton(choice,i==speedUnit);
+            choice.setSelected(i==speedUnit);
+            if(i>0) choices.addView(new Space(this),dp(12),1);
+            choices.addView(choice,new LinearLayout.LayoutParams(0,dp(50),1));
+        }
+        list.addView(choices);
+        page.post(() -> page.scrollTo(0,y));
+    }
+
+    private void setting(LinearLayout list, String title, String hint, boolean enabled, Runnable change) {
+        LinearLayout item=row();
+        item.setGravity(Gravity.CENTER_VERTICAL);
+        item.setPadding(dp(18),dp(18),dp(18),dp(18));
+        item.setBackground(new RippleDrawable(ColorStateList.valueOf(0x35777777),shape(CARD,22,LINE),null));
+        LinearLayout copy=column();
+        copy.addView(label(title,17,WHITE));
+        gap(copy,6);
+        TextView help=label(hint,14,MUTED);
+        help.setLineSpacing(dp(2),1);
+        copy.addView(help);
+        item.addView(copy,new LinearLayout.LayoutParams(0,-2,1));
+        item.addView(new Space(this),dp(16),1);
+        View toggle=new View(this) {
+            final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
+            @Override protected void onDraw(Canvas canvas) {
+                float r=getHeight()/2f;
+                p.setColor(enabled?RED:LINE);
+                canvas.drawRoundRect(0,0,getWidth(),getHeight(),r,r,p);
+                p.setColor(enabled?Color.WHITE:WHITE);
+                canvas.drawCircle(enabled?getWidth()-r:r,r,r-dp(4),p);
+            }
+        };
+        item.addView(toggle,dp(48),dp(28));
+        item.setContentDescription(title+", "+(enabled?"On":"Off")+". "+hint);
+        item.setOnClickListener(v -> {
+            if(haptics) v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+            change.run();
+        });
+        list.addView(item);
+        gap(list,14);
     }
 
     private void action(String name, Runnable run) {
@@ -1244,15 +1404,17 @@ public final class MainActivity extends Activity implements SensorEventListener 
         header.setGravity(Gravity.CENTER_VERTICAL);
         boolean home = mode == Mode.HOME;
         if (!home && !focusMode) header.addView(button("‹ Home", () -> selectMode(Mode.HOME)), dp(74), dp(48));
-        String title = home ? "field meter" : mode == Mode.LOG ? "history" :
+        String title = home ? "Field Meter" : mode == Mode.LOG ? "history" :
             mode == Mode.FIELD ? "magnetic" : mode == Mode.SATELLITES && altitudeView ? "altitude" :
             mode == Mode.SOUND && spectrum ? "spectrum" : mode == Mode.MOTION && vibrationMode && gForce ? "g-force" :
             mode.name().toLowerCase(Locale.US);
-        TextView name = label(title, home ? 28 : 19, WHITE, false);
+        title = Character.toUpperCase(title.charAt(0)) + title.substring(1);
+        TextView name = label(title, home ? 28 : 19, WHITE);
         name.setSingleLine();
         if (Build.VERSION.SDK_INT >= 26) name.setAutoSizeTextTypeUniformWithConfiguration(11,home ? 28 : 19,1,2);
-        name.setPadding(dp(focusMode ? 2 : 12), 0, dp(6), 0);
-        header.addView(home ? new DotTitle() : name, new LinearLayout.LayoutParams(0, dp(48), 1));
+        name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        name.setPadding(dp(home || focusMode ? 0 : 12), 0, dp(6), 0);
+        header.addView(name, new LinearLayout.LayoutParams(0, dp(48), 1));
         name.setGravity(Gravity.CENTER_VERTICAL);
         if (!home && mode != Mode.SENSORS && mode != Mode.LOG) {
             header.addView(button(focusMode ? "Exit" : "Full", () -> {
@@ -1262,7 +1424,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         }
         if (!focusMode) {
             header.addView(new Space(this), dp(12), 1);
-            header.addView(button(home ? "Display" : "Menu", this::settings), dp(78), dp(48));
+            header.addView(button("Settings", this::settings), dp(86), dp(48));
         }
         root.addView(header);
         gap(root, landscape() ? 12 : 20);
@@ -1280,6 +1442,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
     }
 
     @Override public void onBackPressed() {
+        if (settingsOpen) { closeSettings(); return; }
         if (focusMode) {
             focusMode = false;
             showMode();
@@ -1292,7 +1455,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
             for (Sensor sensor : sensors.getSensorList(Sensor.TYPE_ALL)) {
                 TextView info = label(sensor.getName() + "\n" + sensor.getVendor() + " · resolution "
                     + sensor.getResolution() + "\nRange " + sensor.getMaximumRange()
-                    + " · min interval " + sensor.getMinDelay() + " µs", 13, WHITE, false);
+                    + " · min interval " + sensor.getMinDelay() + " µs", 13, WHITE);
                 info.setPadding(dp(14), dp(12), dp(14), dp(12));
                 info.setBackground(shape(CARD, 18, LINE));
                 body.addView(info);
@@ -1302,14 +1465,14 @@ public final class MainActivity extends Activity implements SensorEventListener 
         }
         if (mode == Mode.LOG) {
             String log = prefs.getString("history", "");
-            if (log.isEmpty()) body.addView(label("Tap Save reading in a meter to keep a measurement here.", 15, MUTED, false));
+            if (log.isEmpty()) body.addView(label("Tap Save reading in a meter to keep a measurement here.", 15, MUTED));
             else {
                 action("Export CSV", () -> startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
                     .addCategory(Intent.CATEGORY_OPENABLE).setType("text/csv")
                     .putExtra(Intent.EXTRA_TITLE, "Field-Meter.csv"), 70));
                 for (String entry : log.split("\n")) {
                     gap(body, 12);
-                    body.addView(label(entry.replace(",", "   "), 13, WHITE, true));
+                    body.addView(label(entry.replace(",", "   "), 13, WHITE));
                 }
             }
             return;
@@ -1320,7 +1483,8 @@ public final class MainActivity extends Activity implements SensorEventListener 
             "degrees", "GNSS", "Hz", "GPS · m", "hardware", "saved"};
         Mode[] pages = {Mode.SOUND, Mode.LEVEL, Mode.MOTION, Mode.COMPASS, Mode.MOTION, Mode.LIGHT,
             Mode.FIELD, Mode.MOTION, Mode.ANGLE, Mode.SATELLITES, Mode.SOUND, Mode.SATELLITES, Mode.SENSORS, Mode.LOG};
-        int columns = landscape() ? 4 : 2;
+        int width = getResources().getConfiguration().screenWidthDp;
+        int columns = Math.max(1, Math.min(4, (width - 24) / Math.round(158 * Math.max(1f, getResources().getConfiguration().fontScale))));
         LinearLayout tiles = null;
         for (int i = 0; i < names.length; i++) {
             if (i % columns == 0) {
@@ -1331,73 +1495,127 @@ public final class MainActivity extends Activity implements SensorEventListener 
             int index = i;
             LinearLayout tile = column();
             tile.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40777777), shape(CARD, 24, LINE), null));
-            tile.setPadding(dp(15), dp(13), dp(15), dp(12));
-            tile.addView(new Symbol(index), new LinearLayout.LayoutParams(-1, dp(35)));
-            gap(tile, 8);
-            tile.addView(label(names[i], 19, WHITE, false));
-            gap(tile, 4);
-            tile.addView(label(captions[i], 11, MUTED, true));
+            tile.setPadding(dp(18), dp(19), dp(18), dp(19));
+            tile.addView(new Symbol(index), new LinearLayout.LayoutParams(-1, dp(42)));
+            gap(tile, 24);
+            tile.addView(label(names[i], 20, WHITE));
+            gap(tile, 6);
+            tile.addView(label(captions[i], 14, MUTED));
             tile.setContentDescription(names[i]);
             tile.setOnClickListener(v -> {
-                v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                if (haptics) v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
                 vibrationMode = index == 4 || index == 7;
                 gForce = index == 7;
                 spectrum = index == 10;
                 altitudeView = index == 11;
                 selectMode(pages[index]);
             });
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1);
-            params.setMargins(dp(6), 0, dp(6), 0);
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -1, 1);
+            if (i % columns != 0) params.leftMargin = dp(16);
             tiles.addView(tile, params);
         }
-        for (int i = names.length % columns; i > 0 && i < columns; i++)
-            tiles.addView(new Space(this), new LinearLayout.LayoutParams(0, 1, 1));
+        for (int i = names.length % columns; i > 0 && i < columns; i++) {
+            LinearLayout.LayoutParams spacer = new LinearLayout.LayoutParams(0, 1, 1);
+            spacer.leftMargin = dp(16);
+            tiles.addView(new Space(this), spacer);
+        }
         if (gpsActive) action("Pause GPS", () -> { gpsManuallyPaused = true; stopGps(); showMode(); });
     }
 
-    private final class DotTitle extends View {
-        final Paint ink = new Paint(Paint.ANTI_ALIAS_FLAG);
-        // Five columns per letter, from top bit 0 to bottom bit 6.
-        final int[] letters = {0x7f,0x09,0x09,0x09,1, 0,0x41,0x7f,0x41,0,
-            0x7f,0x49,0x49,0x49,0x41, 0x7f,0x40,0x40,0x40,0x40, 0x7f,0x41,0x41,0x22,0x1c,
-            0,0,0,0,0, 0x7f,2,4,2,0x7f, 0x7f,0x49,0x49,0x49,0x41,
-            1,1,0x7f,1,1, 0x7f,0x49,0x49,0x49,0x41, 0x7f,9,0x19,0x29,0x46};
-        DotTitle() { super(MainActivity.this); setContentDescription("Field Meter"); }
-        @Override protected void onDraw(Canvas c) {
-            float step = Math.min(dp(3.5f), (getWidth()-dp(12))/66f);
-            ink.setColor(WHITE);
-            for (int i=0;i<letters.length;i++) for (int j=0;j<7;j++)
-                if ((letters[i] & (1<<j)) != 0)
-                    c.drawCircle(dp(6)+(i+i/5)*step,getHeight()/2f+(j-3)*step,step*.41f,ink);
-        }
-    }
-
+    // Draw every dashboard icon inside the same padded 40-unit square.
     private final class Symbol extends View {
         final int id;
-        final Paint ink = new Paint(Paint.ANTI_ALIAS_FLAG);
-        final String[] marks = {"▥", "⊕", "↗", "N", "∿", "☼", "µ", "g", "∠", "◎", "≋", "△", "⚙", "◷"};
-        Symbol(int index) { super(MainActivity.this); id = index; }
+        final Paint pen = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Path path = new Path();
+        final int[] bars = {8,16,12,26,21,10,5};
+        Symbol(int index) {
+            super(MainActivity.this);
+            id = index;
+            pen.setStrokeWidth(2.2f);
+            pen.setStrokeCap(Paint.Cap.ROUND);
+            pen.setStrokeJoin(Paint.Join.ROUND);
+            pen.setStyle(Paint.Style.STROKE);
+        }
+        private void line(Canvas c, float... points) {
+            path.reset();
+            path.moveTo(points[0],points[1]);
+            for (int i=2;i<points.length;i+=2) path.lineTo(points[i],points[i+1]);
+            c.drawPath(path,pen);
+        }
+        private void arc(Canvas c, float x,float y,float r,float start,float sweep) {
+            c.drawArc(x-r,y-r,x+r,y+r,start,sweep,false,pen);
+        }
         @Override protected void onDraw(Canvas c) {
-            ink.setColor(WHITE);
-            ink.setTextSize(dp(26));
-            c.drawText(marks[id], dp(1), dp(26), ink);
-            for (int i = 0; i < 9; i++) {
-                ink.setColor(i == 2 ? RED : MUTED);
-                c.drawCircle(getWidth() - dp(19) + dp(8) * (i % 3), dp(6 + 8 * (i / 3)), dp(1.8f), ink);
+            c.save();
+            float scale = Math.min(getHeight(),getWidth())/40f;
+            c.scale(scale,scale);
+            pen.setColor(WHITE);
+            switch (id) {
+                case 0: // Speaker and radiating sound waves
+                    line(c,4,15,10,15,19,8,19,32,10,25,4,25,4,15);
+                    arc(c,18,20,10,-42,84);
+                    pen.setColor(RED); arc(c,18,20,17,-43,86); break;
+                case 1:
+                    c.drawCircle(20,20,15,pen);
+                    line(c,20,5,20,10); line(c,20,30,20,35);
+                    line(c,5,20,10,20); line(c,30,20,35,20);
+                    pen.setColor(RED); c.drawCircle(20,20,5,pen); break;
+                case 2:
+                    arc(c,20,23,15,153,234);
+                    line(c,8,15,11,17); line(c,20,8,20,12);
+                    pen.setColor(RED); line(c,20,23,29,15); break;
+                case 3:
+                    c.drawCircle(20,20,16,pen);
+                    line(c,16,18,14,31,24,22);
+                    pen.setColor(RED); line(c,16,18,26,9,24,22,16,18); break;
+                case 4:
+                    line(c,3,20,9,20,13,10,18,31,24,6,29,25,32,20,37,20); break;
+                case 5:
+                    c.drawCircle(20,20,8,pen);
+                    for(int i=0;i<8;i++){line(c,20,4,20,8);c.rotate(45,20,20);} break;
+                case 6:
+                    line(c,6,21,6,6,14,6,14,21); line(c,26,21,26,6,34,6,34,21);
+                    arc(c,20,21,14,0,180); arc(c,20,21,6,0,180);
+                    pen.setColor(RED); line(c,6,13,14,13); line(c,26,13,34,13); break;
+                case 7:
+                    c.drawCircle(20,20,14,pen); line(c,20,4,20,36); line(c,4,20,36,20);
+                    pen.setColor(RED); c.drawCircle(26,14,3,pen); break;
+                case 8:
+                    line(c,35,31,5,31,27,8); pen.setColor(RED); arc(c,5,31,15,-46,46); break;
+                case 9:
+                    c.rotate(-45,20,20);
+                    c.drawRect(14,12,26,28,pen); c.drawRect(3,15,14,25,pen); c.drawRect(26,15,37,25,pen);
+                    line(c,20,28,20,35); pen.setColor(RED); line(c,16,6,24,6); break;
+                case 10:
+                    for(int i=0;i<7;i++) {
+                        pen.setColor(i==3?RED:WHITE);
+                        line(c,5+i*5,32,5+i*5,32-bars[i]);
+                    } break;
+                case 11:
+                    line(c,3,32,16,9,24,22,29,15,37,32,3,32);
+                    pen.setColor(RED); line(c,11,18,16,21,21,17); break;
+                case 12:
+                    c.drawRoundRect(9,9,31,31,4,4,pen);
+                    for(int i=0;i<4;i++){line(c,16,5,16,9);line(c,24,5,24,9);c.rotate(90,20,20);}
+                    c.drawCircle(20,20,4,pen); break;
+                default:
+                    arc(c,20,20,15,-150,305); line(c,5,6,7,13,14,11);
+                    pen.setColor(RED); line(c,20,12,20,20,26,24);
             }
+            c.restore();
         }
     }
 
     private void saveReading() {
         String value = (String) instrument.getContentDescription();
         if (value == null || value.startsWith("No ") || value.startsWith("Waiting") || value.contains("unavailable")) {
-            Toast.makeText(this, "Wait for a reading first.", Toast.LENGTH_SHORT).show();
+            notice("Wait for a reading first.");
             return;
         }
         String time = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new java.util.Date());
         String log = time + "," + value.replace(',', '.') + "\n" + prefs.getString("history", "");
         prefs.edit().putString("history", log).apply();
-        Toast.makeText(this, "Reading saved", Toast.LENGTH_SHORT).show();
+        notice("Reading saved");
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
@@ -1407,7 +1625,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
             if (output == null) throw new IOException();
             output.write(("Time,Reading\n" + prefs.getString("history", "")).getBytes(StandardCharsets.UTF_8));
         } catch (IOException | SecurityException failure) {
-            Toast.makeText(this, "Could not export readings.", Toast.LENGTH_LONG).show();
+            notice("Could not export readings.");
         }
     }
 
@@ -1550,7 +1768,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
     }
 
     private final class InstrumentView extends View {
-        private final int LCD = light ? 0xffe1e3de : darkDigits ? 0xff000000 : 0xffd5d9cf;
+        private final int LCD = light ? (darkDigits ? Color.WHITE : 0xffe1e3de) : darkDigits ? 0xff000000 : 0xffd5d9cf;
         private final int LCD_INK = !light && darkDigits ? 0xffffffff : 0xff111311;
         private final int LCD_GHOST = darkDigits ? LCD : 0xffc8cec2;
         // Bits A through G run clockwise from the top, with the middle segment last.
@@ -1581,7 +1799,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
 
         private void text(Canvas canvas, String text, float x, float y, int color, Paint.Align align) {
             paint.setColor(color);
-            paint.setTypeface(mono);
+            paint.setTypeface(uiFont);
             paint.setTextSize(dp(12));
             paint.setTextAlign(align);
             canvas.drawText(text, x, y, paint);

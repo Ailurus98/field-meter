@@ -14,6 +14,7 @@ public class TripService extends Service implements LocationListener {
             stopSelf();
             return START_NOT_STICKY;
         }
+        ResultReceiver feedback = intent.getParcelableExtra("feedback");
         String channel = "trip";
         Notification.Builder builder;
         if (Build.VERSION.SDK_INT >= 26) {
@@ -33,9 +34,11 @@ public class TripService extends Service implements LocationListener {
             manager.requestLocationUpdates(LocationManager.GPS_PROVIDER,500,0,this);
             running = true;
         } catch (RuntimeException failure) {
-            android.widget.Toast.makeText(this,"Background GPS unavailable",android.widget.Toast.LENGTH_LONG).show();
+            if (feedback != null) feedback.send(Activity.RESULT_CANCELED,null);
             stopSelf();
+            return START_NOT_STICKY;
         }
+        if (feedback != null) feedback.send(Activity.RESULT_OK,null);
         return START_NOT_STICKY;
     }
     @Override public void onLocationChanged(Location fix) {
