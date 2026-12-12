@@ -1,4 +1,4 @@
-# Field Meter 2.0
+# Field Meter 2.0.1
 
 A free, MIT-licensed Android instrument dashboard. The Java app processes samples locally with the Android platform APIs. No account, network permission, proprietary analytics, hosted service, MATLAB runtime or third-party libraries are required.
 
@@ -14,7 +14,7 @@ A free, MIT-licensed Android instrument dashboard. The Java app processes sample
 
 ## Display and privacy
 
-Choose Nothing Dark (default) or Nothing Light in Display. Use Full to enlarge a meter, rotate for landscape and add the shortcut widget from the launcher. This is an independent project.
+Choose Nothing Dark (default) or Nothing Light in Display. Tap Full to pin the instrument and hide scrolling controls. Tap Exit or press Back to restore the details. Landscape follows the Android auto-rotate setting. Add the shortcut widget from the launcher. This is an independent project.
 
 Save reading stores a timestamp and displayed measurement on the device. Use History to export a CSV to a destination you choose. The app does not save audio or GPS routes.
 

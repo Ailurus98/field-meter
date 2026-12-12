@@ -126,10 +126,8 @@ public final class MainActivity extends Activity implements SensorEventListener 
         scroll = new ScrollView(this);
         scroll.setBackgroundColor(BLACK);
         scroll.setFillViewport(true);
-        root = column();
-        root.setPadding(dp(22), dp(14), dp(22), dp(20));
-        scroll.addView(root);
-        scroll.setOnApplyWindowInsetsListener((view, insets) -> {
+        viewport = column();
+        viewport.setOnApplyWindowInsetsListener((view, insets) -> {
             if (Build.VERSION.SDK_INT >= 30) {
                 android.graphics.Insets safe = insets.getInsets(
                     WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
@@ -137,8 +135,8 @@ public final class MainActivity extends Activity implements SensorEventListener 
             }
             return insets;
         });
-        setContentView(scroll);
-        scroll.requestApplyInsets();
+        setContentView(viewport);
+        viewport.requestApplyInsets();
 
         showMode();
     }
@@ -241,7 +239,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
 
     private void addPair(LinearLayout row, View left, View right, int height) {
         LinearLayout.LayoutParams a = new LinearLayout.LayoutParams(0, height, 1);
-        a.rightMargin = dp(8);
+        a.rightMargin = dp(12);
         row.addView(left, a);
         row.addView(right, new LinearLayout.LayoutParams(0, height, 1));
     }
@@ -335,7 +333,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
             styleButton(vibrationChoice, vibrationMode);
             addPair(choices, gps, vibrationChoice, dp(48));
             body.addView(choices);
-            gap(body, 10);
+            gap(body, 16);
         }
 
         LinearLayout panel = column();
@@ -346,9 +344,13 @@ public final class MainActivity extends Activity implements SensorEventListener 
         gap(panel, 8);
         instrument = new InstrumentView();
         int height = Math.max(210, Math.min(310, getResources().getConfiguration().screenHeightDp - 370));
-        if (focusMode) height = Math.max(180, getResources().getConfiguration().screenHeightDp - 160);
-        panel.addView(instrument, new LinearLayout.LayoutParams(-1, dp(height)));
-        if (landscape() && !focusMode) {
+        panel.addView(instrument, focusMode ? new LinearLayout.LayoutParams(-1, 0, 1)
+            : new LinearLayout.LayoutParams(-1, dp(height)));
+        if (focusMode) {
+            body.addView(panel, new LinearLayout.LayoutParams(-1, -1));
+            // Keep the normal controls off the view hierarchy while sensor callbacks update them.
+            body = column();
+        } else if (landscape()) {
             LinearLayout split = row();
             body.addView(split);
             split.addView(panel, new LinearLayout.LayoutParams(0, -2, 1.2f));
@@ -357,7 +359,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
             right.leftMargin = dp(14);
             split.addView(body, right);
         } else body.addView(panel);
-        gap(body, 10);
+        gap(body, 16);
         details = label("", 13, WHITE, true);
         if (mode == Mode.LIGHT || mode == Mode.FIELD || mode == Mode.ANGLE || mode == Mode.SATELLITES) {
             body.addView(details);
@@ -387,10 +389,10 @@ public final class MainActivity extends Activity implements SensorEventListener 
         if (mode == Mode.MOTION && vibrationMode) {
             metricTwo = label("", 14, WHITE, true);
             body.addView(metricCard(metricTwo, "PEAK MAGNITUDE"));
-            gap(body, 14);
+            gap(body, 20);
             auxButton = button("Reset peak", this::handleAuxAction);
             body.addView(auxButton, new LinearLayout.LayoutParams(-1, dp(49)));
-            gap(body, 8);
+            gap(body, 12);
             body.addView(details);
             action("Display gain ×" + gain, () -> { gain = gain == 10 ? 1 : gain == 1 ? 5 : 10; showMode(); });
             action(gForce ? "Show vibration" : "Show G-force", () -> { gForce = !gForce; showMode(); });
@@ -414,14 +416,14 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 break;
         }
         body.addView(metrics);
-        gap(body, 14);
+        gap(body, 20);
         LinearLayout actions = row();
         mainButton = button("", this::handleMainAction);
         auxButton = button("", this::handleAuxAction);
         styleButton(mainButton, true);
         addPair(actions, mainButton, auxButton, dp(49));
         body.addView(actions);
-        gap(body, 8);
+        gap(body, 12);
         if (mode == Mode.SOUND) {
             TextView reset = button("Reset readings", () -> {
                 resetSound();
@@ -453,7 +455,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
             });
             action("Reset trip", () -> { trip = new Trip(); refresh(); });
             backgroundButton = button("", this::toggleBackground);
-            gap(body, 8);
+            gap(body, 12);
             body.addView(backgroundButton, new LinearLayout.LayoutParams(-1, dp(49)));
             action("Satellite view", () -> selectMode(Mode.SATELLITES));
         }
@@ -463,7 +465,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
 
     private void addNote() {
         note = label("", 12, MUTED, false);
-        note.setPadding(dp(2), dp(1), dp(2), dp(2));
+        note.setPadding(dp(2), dp(6), dp(2), dp(6));
         note.setLineSpacing(dp(2), 1);
         body.addView(note);
     }
@@ -1099,6 +1101,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
 
 
     private ScrollView scroll;
+    private LinearLayout viewport;
     private TextView details;
     private boolean light, awake, darkDigits, focusMode, weighted, spectrum, gForce, trueNorth;
     private boolean available, haveAngle;
@@ -1187,6 +1190,14 @@ public final class MainActivity extends Activity implements SensorEventListener 
         if (focusMode) flags |= View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
             | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
         getWindow().getDecorView().setSystemUiVisibility(flags);
+        if (Build.VERSION.SDK_INT >= 30) {
+            android.view.WindowInsetsController bars = getWindow().getInsetsController();
+            if (bars != null) {
+                bars.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                if (focusMode) bars.hide(WindowInsets.Type.systemBars());
+                else bars.show(WindowInsets.Type.systemBars());
+            }
+        }
         if (awake) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
@@ -1207,22 +1218,32 @@ public final class MainActivity extends Activity implements SensorEventListener 
     }
 
     private void action(String name, Runnable run) {
-        gap(body, 8);
+        gap(body, 12);
         body.addView(button(name, run), new LinearLayout.LayoutParams(-1, dp(48)));
     }
 
     private void buildHeader() {
         applyTheme();
-        scroll.setBackgroundColor(BLACK);
-        scroll.scrollTo(0, 0);
-        root.removeAllViews();
-        root.setPadding(dp(16), dp(8), dp(16), dp(20));
+        viewport.setBackgroundColor(BLACK);
+        viewport.removeAllViews();
+        scroll.removeAllViews();
+        root = column();
+        if (focusMode) {
+            viewport.addView(root, new LinearLayout.LayoutParams(-1, -1));
+        } else {
+            scroll.setBackgroundColor(BLACK);
+            scroll.addView(root);
+            scroll.scrollTo(0, 0);
+            viewport.addView(scroll, new LinearLayout.LayoutParams(-1, -1));
+        }
+        int side = dp(getResources().getConfiguration().screenWidthDp < 360 ? 14 : 20);
+        root.setPadding(side, dp(landscape() ? 8 : 16), side, dp(focusMode ? 14 : 28));
         status = null;
         details = null;
         LinearLayout header = row();
         header.setGravity(Gravity.CENTER_VERTICAL);
         boolean home = mode == Mode.HOME;
-        if (!home) header.addView(button("‹ Home", () -> selectMode(Mode.HOME)), dp(74), dp(48));
+        if (!home && !focusMode) header.addView(button("‹ Home", () -> selectMode(Mode.HOME)), dp(74), dp(48));
         String title = home ? "field meter" : mode == Mode.LOG ? "history" :
             mode == Mode.FIELD ? "magnetic" : mode == Mode.SATELLITES && altitudeView ? "altitude" :
             mode == Mode.SOUND && spectrum ? "spectrum" : mode == Mode.MOTION && vibrationMode && gForce ? "g-force" :
@@ -1230,7 +1251,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         TextView name = label(title, home ? 28 : 19, WHITE, false);
         name.setSingleLine();
         if (Build.VERSION.SDK_INT >= 26) name.setAutoSizeTextTypeUniformWithConfiguration(11,home ? 28 : 19,1,2);
-        name.setPadding(dp(9), 0, 0, 0);
+        name.setPadding(dp(focusMode ? 2 : 12), 0, dp(6), 0);
         header.addView(home ? new DotTitle() : name, new LinearLayout.LayoutParams(0, dp(48), 1));
         name.setGravity(Gravity.CENTER_VERTICAL);
         if (!home && mode != Mode.SENSORS && mode != Mode.LOG) {
@@ -1239,17 +1260,21 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 showMode();
             }), dp(60), dp(48));
         }
-        header.addView(button(home ? "Display" : "Menu", this::settings), dp(78), dp(48));
+        if (!focusMode) {
+            header.addView(new Space(this), dp(12), 1);
+            header.addView(button(home ? "Display" : "Menu", this::settings), dp(78), dp(48));
+        }
         root.addView(header);
-        gap(root, 12);
+        gap(root, landscape() ? 12 : 20);
         body = column();
-        root.addView(body);
+        root.addView(body, focusMode ? new LinearLayout.LayoutParams(-1, 0, 1)
+            : new LinearLayout.LayoutParams(-1, -2));
         body.setAlpha(0f);
         body.animate().alpha(1f).setDuration(160).start();
         if (!home && mode != Mode.SENSORS && mode != Mode.LOG && !focusMode) {
             LinearLayout bar = row();
             addPair(bar, button("Save reading", this::saveReading), button("History", () -> selectMode(Mode.LOG)), dp(48));
-            gap(root, 10);
+            gap(root, 20);
             root.addView(bar);
         }
     }
@@ -1271,7 +1296,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 info.setPadding(dp(14), dp(12), dp(14), dp(12));
                 info.setBackground(shape(CARD, 18, LINE));
                 body.addView(info);
-                gap(body, 8);
+                gap(body, 12);
             }
             return;
         }
@@ -1301,7 +1326,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
             if (i % columns == 0) {
                 tiles = row();
                 body.addView(tiles);
-                gap(body, 10);
+                gap(body, 16);
             }
             int index = i;
             LinearLayout tile = column();
@@ -1322,7 +1347,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 selectMode(pages[index]);
             });
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1);
-            params.setMargins(dp(4), 0, dp(4), 0);
+            params.setMargins(dp(6), 0, dp(6), 0);
             tiles.addView(tile, params);
         }
         for (int i = names.length % columns; i > 0 && i < columns; i++)
@@ -1762,12 +1787,17 @@ public final class MainActivity extends Activity implements SensorEventListener 
         private void drawLevel(Canvas canvas, float w, float h) {
             float x = w * .5f, y = h * .34f;
             float radius = Math.min(w * .35f, h * .28f);
-            int lights = edgeMode ? 1 : 2;
-            for (int row = -5; row <= 5; row++) {
-                for (int col = -8; col <= 8; col++) {
-                    if (edgeMode ? Math.abs(row) > lights : row * row + col * col > 32) continue;
-                    int tone = (row == 0 || col == 0) ? 0xff646464 : LINE;
-                    dot(canvas, x + col * radius / 8, y + row * radius / 5, dp(1.5f), tone);
+            int count = Math.max(5, Math.round(radius / dp(12)));
+            float step = radius / (count + .5f);
+            int rows = edgeMode ? 1 : count;
+            int cols = edgeMode ? 8 : count;
+            for (int row = -rows; row <= rows; row++) {
+                for (int col = -cols; col <= cols; col++) {
+                    float dx = col * (edgeMode ? radius / 8 : step);
+                    float dy = row * (edgeMode ? radius / 5 : step);
+                    if (!edgeMode && Math.hypot(dx, dy) > radius - dp(4)) continue;
+                    int tone = (row == 0 || col == 0) ? 0xff777777 : LINE;
+                    dot(canvas, x + dx, y + dy, dp(1.5f), tone);
                 }
             }
             paint.setStyle(Paint.Style.STROKE);
