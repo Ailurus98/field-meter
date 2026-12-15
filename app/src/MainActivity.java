@@ -36,7 +36,8 @@ import java.util.concurrent.Executors;
 
 public final class MainActivity extends Activity implements SensorEventListener {
     private int BLACK = 0xff000000, CARD = 0xff1c1c1c, LINE = 0xff383838;
-    private int WHITE = 0xfff5f4ee, MUTED = 0xffb8b8b3, RED = 0xffff4954;
+    private int WHITE = 0xfff5f4ee, MUTED = 0xffb8b8b3;
+    private int primary;
     private static final float FLOOR_DB = -100f;
     // Generic estimate until the user calibrates with a reference meter.
     private static final float DEFAULT_SPL_OFFSET = 100f;
@@ -97,6 +98,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         if (Build.VERSION.SDK_INT >= 29) getWindow().setNavigationBarContrastEnforced(false);
         getWindow().setStatusBarColor(BLACK);
         getWindow().setNavigationBarColor(BLACK);
+        Records.open(this);
         prefs = getSharedPreferences("meter", MODE_PRIVATE);
         offset = prefs.getFloat("offset", Float.NaN);
         zeroX = prefs.getFloat("zeroX", 0);
@@ -105,6 +107,9 @@ public final class MainActivity extends Activity implements SensorEventListener 
         mode = state == null ? Mode.HOME : Mode.valueOf(state.getString("mode",
             state.getBoolean("level") ? Mode.LEVEL.name() : Mode.SOUND.name()));
         vibrationMode = state != null && state.getBoolean("vibration");
+        altitudeView = state != null && state.getBoolean("altitude");
+        spectrum = state != null && state.getBoolean("spectrum");
+        gForce = state != null && state.getBoolean("gForce");
         gpsManuallyPaused = state != null && state.getBoolean("gpsManuallyPaused");
         locations = getSystemService(LocationManager.class);
         gpsAvailable = locations != null && locations.getAllProviders().contains(LocationManager.GPS_PROVIDER);
@@ -145,6 +150,9 @@ public final class MainActivity extends Activity implements SensorEventListener 
     @Override protected void onSaveInstanceState(Bundle out) {
         out.putString("mode", mode.name());
         out.putBoolean("vibration", vibrationMode);
+        out.putBoolean("altitude", altitudeView);
+        out.putBoolean("spectrum", spectrum);
+        out.putBoolean("gForce", gForce);
         out.putBoolean("gpsManuallyPaused", gpsManuallyPaused);
         super.onSaveInstanceState(out);
     }
@@ -170,6 +178,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         detachGps();
         stopSensors();
         refresh();
+        Records.flush();
         super.onPause();
     }
 
@@ -210,6 +219,22 @@ public final class MainActivity extends Activity implements SensorEventListener 
         return bg;
     }
 
+    private GradientDrawable glass(int radius) {
+        GradientDrawable panel = shape(CARD, radius, LINE);
+        panel.setOrientation(GradientDrawable.Orientation.TL_BR);
+        panel.setColors(new int[]{light ? 0xffffffff : 0xff292929, CARD, light ? 0xfff9f9f7 : 0xff121212});
+        return panel;
+    }
+
+    private void enter(View view) {
+        view.setAlpha(0f);
+        view.setTranslationY(dp(10));
+        view.setScaleX(.985f);
+        view.setScaleY(.985f);
+        view.animate().alpha(1).translationY(0).scaleX(1).scaleY(1).setDuration(260)
+            .setInterpolator(new android.view.animation.PathInterpolator(.2f, 0, 0, 1)).start();
+    }
+
     private void gap(LinearLayout parent, int amount) {
         parent.addView(new Space(this), new LinearLayout.LayoutParams(1, dp(amount)));
     }
@@ -224,7 +249,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         view.setTypeface(uiFont);
         view.setGravity(Gravity.CENTER);
         view.setPadding(dp(7), dp(4), dp(7), dp(4));
-        view.setStateListAnimator(null);
+        pressMotion(view);
         view.setOnClickListener(v -> {
             if (haptics) v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
             action.run();
@@ -233,10 +258,23 @@ public final class MainActivity extends Activity implements SensorEventListener 
         return view;
     }
 
+    private void pressMotion(View view) {
+        android.animation.StateListAnimator motion = new android.animation.StateListAnimator();
+        for (boolean pressed : new boolean[]{true, false}) {
+            float scale = pressed ? .955f : 1f;
+            motion.addState(pressed ? new int[]{android.R.attr.state_pressed} : new int[0],
+                android.animation.ObjectAnimator.ofPropertyValuesHolder(view,
+                    android.animation.PropertyValuesHolder.ofFloat(View.SCALE_X, scale),
+                    android.animation.PropertyValuesHolder.ofFloat(View.SCALE_Y, scale))
+                    .setDuration(pressed ? 90 : 180));
+        }
+        view.setStateListAnimator(motion);
+    }
+
     private void styleButton(TextView view, boolean selected) {
         view.setTextColor(selected ? BLACK : WHITE);
         view.setBackground(new RippleDrawable(ColorStateList.valueOf(0x38777777),
-                shape(selected ? WHITE : CARD, 24, selected ? 0 : LINE), null));
+                selected ? shape(primary, 24, 0) : glass(24), null));
     }
 
     private void addPair(LinearLayout row, View left, View right, int height) {
@@ -248,22 +286,59 @@ public final class MainActivity extends Activity implements SensorEventListener 
 
     private void selectMode(Mode selected) {
         if (selected == mode) return;
+        if (selected == Mode.LOG) preferredRecord = currentMetric();
         stopMic();
         stopSensors();
         focusMode = false;
+        spectrum = selected == Mode.SOUND && vibrationMode;
+        vibrationMode = selected == Mode.MOTION && mode == Mode.SOUND;
+        altitudeView = selected == Mode.SATELLITES && (mode == Mode.LEVEL || mode == Mode.ANGLE);
+        gForce = savedTab = false;
         mode = selected;
         showMode();
         watchSensors();
         startGpsOnEntry();
     }
 
-    private void selectMotionMode(boolean selected) {
-        if (selected == vibrationMode) return;
-        stopSensors();
-        vibrationMode = selected;
+    private TextView tab(String title, boolean selected, Runnable run) {
+        TextView view = button(title, run);
+        styleButton(view, selected);
+        view.setSelected(selected);
+        return view;
+    }
+
+    private void soundTab(boolean showSpectrum) {
+        if (vibrationMode) {
+            stopSensors();
+            mode = Mode.SOUND;
+            vibrationMode = gForce = false;
+        } else if (spectrum == showSpectrum) return;
+        spectrum = showSpectrum;
         showMode();
-        watchSensors();
-        startGpsOnEntry();
+    }
+
+    private void instrumentTabs() {
+        LinearLayout choices = row();
+        if (mode == Mode.LEVEL || mode == Mode.ANGLE || altitudeView) {
+            choices.addView(tab("Level", mode == Mode.LEVEL, () -> selectMode(Mode.LEVEL)), new LinearLayout.LayoutParams(0,dp(48),1));
+            choices.addView(new Space(this),dp(6),1);
+            choices.addView(tab("Angle", mode == Mode.ANGLE, () -> selectMode(Mode.ANGLE)), new LinearLayout.LayoutParams(0,dp(48),1));
+            choices.addView(new Space(this),dp(6),1);
+            choices.addView(tab("Altitude", altitudeView, () -> selectMode(Mode.SATELLITES)), new LinearLayout.LayoutParams(0,dp(48),1.2f));
+        } else if (mode == Mode.SOUND || vibrationMode) {
+            addPair(choices, tab("Sound", !spectrum && !vibrationMode, () -> soundTab(false)),
+                tab("Advanced", spectrum || vibrationMode, () -> {
+                    if (!vibrationMode) soundTab(true);
+                }), dp(48));
+            body.addView(choices);
+            gap(body, 10);
+            if (!spectrum && !vibrationMode) return;
+            choices = row();
+            addPair(choices, tab("Spectrum", spectrum, () -> soundTab(true)),
+                tab("Vibration", vibrationMode, () -> selectMode(Mode.MOTION)), dp(48));
+        } else return;
+        body.addView(choices);
+        gap(body, 14);
     }
 
     private void startGpsOnEntry() {
@@ -325,22 +400,11 @@ public final class MainActivity extends Activity implements SensorEventListener 
             showDirectory();
             return;
         }
-        if (mode == Mode.MOTION && !focusMode) {
-            LinearLayout choices = row();
-            TextView gps = button("GPS", () -> selectMotionMode(false));
-            TextView vibrationChoice = button("Vibration", () -> selectMotionMode(true));
-            gps.setSelected(!vibrationMode);
-            vibrationChoice.setSelected(vibrationMode);
-            styleButton(gps, !vibrationMode);
-            styleButton(vibrationChoice, vibrationMode);
-            addPair(choices, gps, vibrationChoice, dp(48));
-            body.addView(choices);
-            gap(body, 16);
-        }
+        if (!focusMode) instrumentTabs();
 
         LinearLayout panel = column();
         panel.setPadding(dp(16), dp(16), dp(16), dp(12));
-        panel.setBackground(shape(CARD, 27, LINE));
+        panel.setBackground(glass(27));
         status = label("", 12, MUTED);
         panel.addView(status);
         gap(panel, 8);
@@ -448,7 +512,6 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 scheduleStop();
                 showMode();
             });
-            action(spectrum ? "Show sound history" : "Show spectrum", () -> { spectrum = !spectrum; showMode(); });
         } else if (mode == Mode.MOTION) {
             action("Units · " + units[speedUnit], () -> {
                 speedUnit = (speedUnit + 1) % units.length;
@@ -510,7 +573,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
     private LinearLayout metricCard(TextView value, String caption) {
         LinearLayout card = column();
         card.setPadding(dp(13), dp(12), dp(13), dp(12));
-        card.setBackground(shape(CARD, 17, LINE));
+        card.setBackground(glass(17));
         card.addView(label(caption, 10, MUTED));
         gap(card, 7);
         card.addView(value);
@@ -538,7 +601,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
             boolean leveled = haveLevel && (edgeMode ? Math.abs(angleY) : Math.hypot(angleX, angleY)) <= .5;
             setText(status, gravitySensor == null ? "SENSOR UNAVAILABLE" : !haveLevel ? "READING SENSOR"
                 : (edgeMode ? "EDGE" : "SURFACE") + (leveled ? "  /  LEVEL" : "  /  TILTED"));
-            status.setTextColor(leveled ? RED : MUTED);
+            status.setTextColor(leveled ? primary : MUTED);
             setText(metricOne, haveLevel && !edgeMode ? degrees(angleX) : "—");
             setText(metricTwo, haveLevel ? degrees(angleY) : "—");
             setText(mainButton, "Set zero");
@@ -550,7 +613,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 (edgeMode ? "Edge tilt " + degrees(angleY) : "Surface tilt X " + degrees(angleX) + ", Y " + degrees(angleY)));
         } else {
             setText(status, micActive ? "●  MICROPHONE LIVE" : Float.isNaN(current) ? "○  MICROPHONE OFF" : "○  READING HELD");
-            status.setTextColor(micActive ? RED : MUTED);
+            status.setTextColor(micActive ? primary : MUTED);
             setText(metricOne, samples == 0 ? "—" : reading((float) (10 * Math.log10(energy / samples))) + " " + SOUND_UNITS);
             setText(metricTwo, Float.isNaN(peak) ? "—" : reading(peak) + " " + SOUND_UNITS);
             setText(mainButton, micActive ? "Pause meter" : "Start meter");
@@ -581,7 +644,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         setText(status, !foreground ? "COMPASS PAUSED" : !compassListening ? "COMPASS UNAVAILABLE"
             : magneticAccuracy <= SensorManager.SENSOR_STATUS_ACCURACY_LOW ? "CHECK MAGNETIC ACCURACY"
             : hasHeading ? "●  COMPASS LIVE" : "READING SENSORS");
-        status.setTextColor(hasHeading ? RED : MUTED);
+        status.setTextColor(hasHeading ? primary : MUTED);
         setText(note, "Hold the phone flat and keep it away from magnets and large metal objects.");
         instrument.setContentDescription(hasHeading
             ? northLabel() + " heading " + Math.round(heading) % 360 + " degrees " + cardinal()
@@ -596,7 +659,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         boolean hasReading = !Float.isNaN(vibration);
         setText(status, !foreground ? "VIBRATION PAUSED" : !vibrationListening ? "MOTION SENSOR UNAVAILABLE"
             : hasReading ? "●  VIBRATION LIVE" : "READING SENSOR");
-        status.setTextColor(hasReading ? RED : MUTED);
+        status.setTextColor(hasReading ? primary : MUTED);
         setText(metricTwo, Float.isNaN(vibrationPeak) ? "—"
             : String.format(Locale.getDefault(), "%.2f %s", vibrationPeak, ACCEL_UNITS));
         setText(note, "Shows acceleration across all three axes with gravity removed. Place the phone on a surface to measure its vibration.");
@@ -614,7 +677,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         setText(status, !gpsAvailable ? "GPS UNAVAILABLE" : !gpsEnabled ? "GPS DISABLED"
             : !gpsActive ? "○  GPS METER OFF" : !hasSpeed ? "SEARCHING FOR GPS"
             : !speedFromGps ? "●  LOCATION ESTIMATE" : preliminarySpeed ? "●  GPS  /  LOW ACCURACY" : "●  GPS LIVE");
-        status.setTextColor(gpsActive && hasSpeed ? RED : MUTED);
+        status.setTextColor(gpsActive && hasSpeed ? primary : MUTED);
         setText(metricOne, hasAcceleration ? accelerationText(acceleration, Locale.getDefault()) + " " + ACCEL_UNITS : "—");
         setText(metricTwo, Float.isNaN(motion.peak()) ? "—"
             : String.format(Locale.getDefault(), "%.1f %s", motion.peak(), ACCEL_UNITS));
@@ -727,6 +790,8 @@ public final class MainActivity extends Activity implements SensorEventListener 
         if (Math.abs(SystemClock.elapsedRealtimeNanos() - fix.getElapsedRealtimeNanos()) < 4000000000L
                 && (position == null || position.getElapsedRealtimeNanos() < fix.getElapsedRealtimeNanos())) {
             position = fix;
+            if (fix.hasAltitude()) Records.add(Metric.ALTITUDE, fix.getAltitude());
+            if (fix.hasAccuracy()) Records.add(Metric.ACCURACY, fix.getAccuracy());
             handler.removeCallbacks(expirePosition);
             handler.postDelayed(expirePosition, Math.max(1L, 4000L -
                 (SystemClock.elapsedRealtimeNanos()-fix.getElapsedRealtimeNanos())/1000000L));
@@ -751,7 +816,10 @@ public final class MainActivity extends Activity implements SensorEventListener 
         speedFromGps = satellite;
         preliminarySpeed = uncertainty > 2f;
         if (satellite && !preliminarySpeed) {
-            if (motion.accept(fixTime, speed) && !TripService.running) trip.add(fixTime, speed);
+            if (motion.accept(fixTime, speed) && !TripService.running) {
+                trip.add(fixTime, speed);
+                Records.trip(trip, motion.acceleration());
+            }
         } else {
             motion.clearFix();
             if (!TripService.running) trip.breakSeries();
@@ -868,6 +936,10 @@ public final class MainActivity extends Activity implements SensorEventListener 
                     peak = Float.isNaN(peak) ? current : Math.max(peak, current);
                     energy += measuredPower;
                     samples++;
+                    Records.add(weighted ? Metric.DBA : Metric.SPL, soundPressureLevel(current));
+                    Records.add(weighted ? Metric.A_MEAN : Metric.MEAN, soundPressureLevel((float)(10*Math.log10(energy/samples))));
+                    Records.add(weighted ? Metric.A_MIN : Metric.MIN, soundPressureLevel(minimum));
+                    Records.add(Metric.TONE, frame.frequency);
                     history[historyAt] = current;
                     historyAt = (historyAt + 1) % history.length;
                     refresh();
@@ -933,7 +1005,13 @@ public final class MainActivity extends Activity implements SensorEventListener 
         page.addView(panel);
         dialog.setContentView(page);
         Window window=dialog.getWindow();
-        window.setBackgroundDrawable(shape(CARD,28,LINE));
+        GradientDrawable surface = glass(28);
+        window.setBackgroundDrawable(surface);
+        if (Build.VERSION.SDK_INT >= 31 && getWindowManager().isCrossWindowBlurEnabled()) {
+            window.setBackgroundBlurRadius(dp(32));
+            surface.setAlpha(210);
+            window.setDimAmount(.32f);
+        }
         window.setLayout(Math.min(dp(440),getResources().getDisplayMetrics().widthPixels-dp(36)),-2);
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         return dialog;
@@ -978,7 +1056,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         reference.setBackground(shape(BLACK,16,LINE));
         LinearLayout panel = promptPanel("Calibrate sound","Enter the reference meter reading for the same steady sound.");
         panel.addView(reference);
-        TextView error = label("",14,RED);
+        TextView error = label("",14,primary);
         error.setVisibility(View.GONE);
         panel.addView(error);
         Dialog dialog = panelDialog(panel);
@@ -1029,6 +1107,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         } else if (event.sensor == magneticSensor) {
             System.arraycopy(event.values, 0, magnetic, 0, 3);
             haveMagnetic = true;
+            recordField(magnetic);
         }
         if (!haveCompassGravity || !haveMagnetic) return;
         float previousHeading = heading;
@@ -1051,6 +1130,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 float delta = (heading - previousHeading + 540) % 360 - 180;
                 heading = (previousHeading + .38f * delta + 360) % 360;
             }
+            Records.add(trueNorth && position != null ? Metric.TRUE : Metric.NORTH, heading);
         }
         refreshSensorReading();
     }
@@ -1076,6 +1156,11 @@ public final class MainActivity extends Activity implements SensorEventListener 
         }
         vibration = (float) Math.sqrt(energy);
         captureAxes(event.timestamp);
+        Records.add(Metric.SHAKE, vibration);
+        Records.add(Metric.G, vibration/9.80665);
+        Records.add(Metric.VX, axes[0]);
+        Records.add(Metric.VY, axes[1]);
+        Records.add(Metric.VZ, axes[2]);
         vibrationPeak = Float.isNaN(vibrationPeak) ? vibration : Math.max(vibrationPeak, vibration);
         refreshSensorReading();
     }
@@ -1114,6 +1199,12 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 case Surface.ROTATION_180: angleX = -original; angleY = -angleY; break;
                 case Surface.ROTATION_270: angleX = angleY; angleY = -original; break;
             }
+        }
+        if (edgeMode) Records.add(Metric.EDGE, angleY);
+        else {
+            Records.add(Metric.TILT, Math.hypot(angleX, angleY));
+            Records.add(Metric.X, angleX);
+            Records.add(Metric.Y, angleY);
         }
         refresh();
     }
@@ -1230,7 +1321,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         settingsOpen = false;
         stopMic();
         stopSensors();
-        vibrationMode = focusMode = spectrum = gForce = false;
+        altitudeView = vibrationMode = focusMode = spectrum = gForce = false;
         readShortcut(intent);
         gpsManuallyPaused = false;
         showMode();
@@ -1251,7 +1342,9 @@ public final class MainActivity extends Activity implements SensorEventListener 
         WHITE = light ? 0xff131313 : 0xfff5f4ee;
         MUTED = light ? 0xff545451 : 0xffb8b8b3;
         LINE = light ? 0xffdadad6 : 0xff373737;
-        RED = light ? 0xffbd1823 : 0xffff4954;
+        primary = Build.VERSION.SDK_INT >= 31
+            ? getColor(light ? android.R.color.system_accent1_600 : android.R.color.system_accent1_200)
+            : light ? 0xff415f91 : 0xffaac7ff;
         getWindow().setStatusBarColor(BLACK);
         getWindow().setNavigationBarColor(BLACK);
         int flags = light ? View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR : 0;
@@ -1301,6 +1394,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         LinearLayout list = column();
         list.setPadding(dp(20),dp(12),dp(20),dp(28));
         page.addView(list);
+        if (y == 0) enter(list);
         list.addView(label("Appearance",19,WHITE));
         gap(list,14);
         Runnable update = () -> {
@@ -1361,9 +1455,9 @@ public final class MainActivity extends Activity implements SensorEventListener 
             final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
             @Override protected void onDraw(Canvas canvas) {
                 float r=getHeight()/2f;
-                p.setColor(enabled?RED:LINE);
+                p.setColor(enabled?primary:LINE);
                 canvas.drawRoundRect(0,0,getWidth(),getHeight(),r,r,p);
-                p.setColor(enabled?Color.WHITE:WHITE);
+                p.setColor(enabled?BLACK:WHITE);
                 canvas.drawCircle(enabled?getWidth()-r:r,r,r-dp(4),p);
             }
         };
@@ -1403,10 +1497,10 @@ public final class MainActivity extends Activity implements SensorEventListener 
         LinearLayout header = row();
         header.setGravity(Gravity.CENTER_VERTICAL);
         boolean home = mode == Mode.HOME;
-        if (!home && !focusMode) header.addView(button("‹ Home", () -> selectMode(Mode.HOME)), dp(74), dp(48));
+        if (!home && !focusMode) header.addView(button("‹ Back", this::onBackPressed), dp(70), dp(48));
         String title = home ? "Field Meter" : mode == Mode.LOG ? "history" :
             mode == Mode.FIELD ? "magnetic" : mode == Mode.SATELLITES && altitudeView ? "altitude" :
-            mode == Mode.SOUND && spectrum ? "spectrum" : mode == Mode.MOTION && vibrationMode && gForce ? "g-force" :
+            mode == Mode.SOUND && spectrum ? "spectrum" : mode == Mode.MOTION ? (vibrationMode ? (gForce ? "g-force" : "vibration") : "speed") :
             mode.name().toLowerCase(Locale.US);
         title = Character.toUpperCase(title.charAt(0)) + title.substring(1);
         TextView name = label(title, home ? 28 : 19, WHITE);
@@ -1416,6 +1510,11 @@ public final class MainActivity extends Activity implements SensorEventListener 
         name.setPadding(dp(home || focusMode ? 0 : 12), 0, dp(6), 0);
         header.addView(name, new LinearLayout.LayoutParams(0, dp(48), 1));
         name.setGravity(Gravity.CENTER_VERTICAL);
+        if (home) {
+            TextView historyButton = button("History", () -> selectMode(Mode.LOG));
+            styleButton(historyButton, true);
+            header.addView(historyButton, dp(82), dp(48));
+        }
         if (!home && mode != Mode.SENSORS && mode != Mode.LOG) {
             header.addView(button(focusMode ? "Exit" : "Full", () -> {
                 focusMode = !focusMode;
@@ -1431,8 +1530,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         body = column();
         root.addView(body, focusMode ? new LinearLayout.LayoutParams(-1, 0, 1)
             : new LinearLayout.LayoutParams(-1, -2));
-        body.setAlpha(0f);
-        body.animate().alpha(1f).setDuration(160).start();
+        enter(body);
         if (!home && mode != Mode.SENSORS && mode != Mode.LOG && !focusMode) {
             LinearLayout bar = row();
             addPair(bar, button("Save reading", this::saveReading), button("History", () -> selectMode(Mode.LOG)), dp(48));
@@ -1446,7 +1544,12 @@ public final class MainActivity extends Activity implements SensorEventListener 
         if (focusMode) {
             focusMode = false;
             showMode();
-        } else if (mode != Mode.HOME) selectMode(Mode.HOME);
+        } else if (vibrationMode) selectMode(Mode.SOUND);
+        else if (mode == Mode.SOUND && spectrum) {
+            spectrum = false;
+            showMode();
+        } else if (altitudeView || mode == Mode.ANGLE) selectMode(Mode.LEVEL);
+        else if (mode != Mode.HOME) selectMode(Mode.HOME);
         else super.onBackPressed();
     }
 
@@ -1464,6 +1567,15 @@ public final class MainActivity extends Activity implements SensorEventListener 
             return;
         }
         if (mode == Mode.LOG) {
+            LinearLayout tabs = row();
+            addPair(tabs, tab("Records", !savedTab, () -> { savedTab = false; showMode(); }),
+                tab("Saved", savedTab, () -> { savedTab = true; showMode(); }), dp(48));
+            body.addView(tabs);
+            gap(body, 20);
+            if (!savedTab) {
+                showRecords();
+                return;
+            }
             String log = prefs.getString("history", "");
             if (log.isEmpty()) body.addView(label("Tap Save reading in a meter to keep a measurement here.", 15, MUTED));
             else {
@@ -1477,12 +1589,11 @@ public final class MainActivity extends Activity implements SensorEventListener 
             }
             return;
         }
-        String[] names = {"Sound", "Level", "Speed", "Compass", "Vibration", "Light",
-            "Magnetic", "G-force", "Angle", "Satellites", "Spectrum", "Altitude", "Sensors", "History"};
-        String[] captions = {"dB SPL", "X / Y", "GPS", "N · E · S · W", "m/s²", "lux", "µT", "g",
-            "degrees", "GNSS", "Hz", "GPS · m", "hardware", "saved"};
-        Mode[] pages = {Mode.SOUND, Mode.LEVEL, Mode.MOTION, Mode.COMPASS, Mode.MOTION, Mode.LIGHT,
-            Mode.FIELD, Mode.MOTION, Mode.ANGLE, Mode.SATELLITES, Mode.SOUND, Mode.SATELLITES, Mode.SENSORS, Mode.LOG};
+        String[] names = {"Sound", "Level", "Speed", "Compass", "Light", "Magnetic", "Satellites", "Sensors"};
+        String[] captions = {"Spectrum · Vibration", "Angle · Altitude", "GPS · Trip", "N · E · S · W",
+            "lux", "µT", "GNSS", "Hardware"};
+        Mode[] pages = {Mode.SOUND, Mode.LEVEL, Mode.MOTION, Mode.COMPASS, Mode.LIGHT,
+            Mode.FIELD, Mode.SATELLITES, Mode.SENSORS};
         int width = getResources().getConfiguration().screenWidthDp;
         int columns = Math.max(1, Math.min(4, (width - 24) / Math.round(158 * Math.max(1f, getResources().getConfiguration().fontScale))));
         LinearLayout tiles = null;
@@ -1494,20 +1605,17 @@ public final class MainActivity extends Activity implements SensorEventListener 
             }
             int index = i;
             LinearLayout tile = column();
-            tile.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40777777), shape(CARD, 24, LINE), null));
+            tile.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40777777), glass(24), null));
+            pressMotion(tile);
             tile.setPadding(dp(18), dp(19), dp(18), dp(19));
             tile.addView(new Symbol(index), new LinearLayout.LayoutParams(-1, dp(42)));
             gap(tile, 24);
             tile.addView(label(names[i], 20, WHITE));
             gap(tile, 6);
             tile.addView(label(captions[i], 14, MUTED));
-            tile.setContentDescription(names[i]);
+            tile.setContentDescription(names[i] + ", " + captions[i]);
             tile.setOnClickListener(v -> {
                 if (haptics) v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-                vibrationMode = index == 4 || index == 7;
-                gForce = index == 7;
-                spectrum = index == 10;
-                altitudeView = index == 11;
                 selectMode(pages[index]);
             });
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -1, 1);
@@ -1527,7 +1635,6 @@ public final class MainActivity extends Activity implements SensorEventListener 
         final int id;
         final Paint pen = new Paint(Paint.ANTI_ALIAS_FLAG);
         final Path path = new Path();
-        final int[] bars = {8,16,12,26,21,10,5};
         Symbol(int index) {
             super(MainActivity.this);
             id = index;
@@ -1554,55 +1661,141 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 case 0: // Speaker and radiating sound waves
                     line(c,4,15,10,15,19,8,19,32,10,25,4,25,4,15);
                     arc(c,18,20,10,-42,84);
-                    pen.setColor(RED); arc(c,18,20,17,-43,86); break;
+                    pen.setColor(primary); arc(c,18,20,17,-43,86); break;
                 case 1:
                     c.drawCircle(20,20,15,pen);
                     line(c,20,5,20,10); line(c,20,30,20,35);
                     line(c,5,20,10,20); line(c,30,20,35,20);
-                    pen.setColor(RED); c.drawCircle(20,20,5,pen); break;
+                    pen.setColor(primary); c.drawCircle(20,20,5,pen); break;
                 case 2:
                     arc(c,20,23,15,153,234);
                     line(c,8,15,11,17); line(c,20,8,20,12);
-                    pen.setColor(RED); line(c,20,23,29,15); break;
+                    pen.setColor(primary); line(c,20,23,29,15); break;
                 case 3:
                     c.drawCircle(20,20,16,pen);
                     line(c,16,18,14,31,24,22);
-                    pen.setColor(RED); line(c,16,18,26,9,24,22,16,18); break;
+                    pen.setColor(primary); line(c,16,18,26,9,24,22,16,18); break;
                 case 4:
-                    line(c,3,20,9,20,13,10,18,31,24,6,29,25,32,20,37,20); break;
-                case 5:
                     c.drawCircle(20,20,8,pen);
                     for(int i=0;i<8;i++){line(c,20,4,20,8);c.rotate(45,20,20);} break;
-                case 6:
+                case 5:
                     line(c,6,21,6,6,14,6,14,21); line(c,26,21,26,6,34,6,34,21);
                     arc(c,20,21,14,0,180); arc(c,20,21,6,0,180);
-                    pen.setColor(RED); line(c,6,13,14,13); line(c,26,13,34,13); break;
-                case 7:
-                    c.drawCircle(20,20,14,pen); line(c,20,4,20,36); line(c,4,20,36,20);
-                    pen.setColor(RED); c.drawCircle(26,14,3,pen); break;
-                case 8:
-                    line(c,35,31,5,31,27,8); pen.setColor(RED); arc(c,5,31,15,-46,46); break;
-                case 9:
+                    pen.setColor(primary); line(c,6,13,14,13); line(c,26,13,34,13); break;
+                case 6:
                     c.rotate(-45,20,20);
                     c.drawRect(14,12,26,28,pen); c.drawRect(3,15,14,25,pen); c.drawRect(26,15,37,25,pen);
-                    line(c,20,28,20,35); pen.setColor(RED); line(c,16,6,24,6); break;
-                case 10:
-                    for(int i=0;i<7;i++) {
-                        pen.setColor(i==3?RED:WHITE);
-                        line(c,5+i*5,32,5+i*5,32-bars[i]);
-                    } break;
-                case 11:
-                    line(c,3,32,16,9,24,22,29,15,37,32,3,32);
-                    pen.setColor(RED); line(c,11,18,16,21,21,17); break;
-                case 12:
+                    line(c,20,28,20,35); pen.setColor(primary); line(c,16,6,24,6); break;
+                case 7:
                     c.drawRoundRect(9,9,31,31,4,4,pen);
                     for(int i=0;i<4;i++){line(c,16,5,16,9);line(c,24,5,24,9);c.rotate(90,20,20);}
                     c.drawCircle(20,20,4,pen); break;
-                default:
-                    arc(c,20,20,15,-150,305); line(c,5,6,7,13,14,11);
-                    pen.setColor(RED); line(c,20,12,20,20,26,24);
             }
             c.restore();
+        }
+    }
+
+    private Metric preferredRecord;
+
+    private Metric currentMetric() {
+        switch (mode) {
+            case SOUND: return spectrum ? Metric.TONE : weighted ? Metric.DBA : Metric.SPL;
+            case LEVEL: return edgeMode ? Metric.EDGE : Metric.TILT;
+            case MOTION: return vibrationMode ? (gForce ? Metric.G : Metric.SHAKE) : Metric.SPEED;
+            case SATELLITES: return altitudeView ? Metric.ALTITUDE : Metric.VISIBLE;
+            case COMPASS: return trueNorth && position != null ? Metric.TRUE : Metric.NORTH;
+            case LIGHT: return Metric.LIGHT;
+            case ANGLE: return Metric.ANGLE;
+            case FIELD: return Metric.FIELD;
+            default: return null;
+        }
+    }
+
+    private void showRecords() {
+        body.addView(label("All-time highs · Last 120 active seconds per metric. Each point is the highest reading in that second.", 14, MUTED));
+        boolean any = addRecord(preferredRecord);
+        for (Metric metric : Metric.values()) {
+            if (metric != preferredRecord) any |= addRecord(metric);
+        }
+        gap(body, 16);
+        if (!any) body.addView(label("Open a meter to start recording automatically.", 17, WHITE));
+        else action("Clear records", () -> prompt("Clear records?", "This removes all highs and graphs. Saved readings stay on this device.",
+            "Clear", () -> { Records.clear(); showMode(); }));
+    }
+
+    private String recordTime(long time) {
+        return new java.text.SimpleDateFormat("dd MMM · HH:mm:ss", Locale.getDefault()).format(new java.util.Date(time));
+    }
+
+    private boolean addRecord(Metric metric) {
+        if (metric == null) return false;
+        Series series = Records.get(metric);
+        if (series == null || series.size == 0) return false;
+        boolean speed = metric == Metric.SPEED || metric == Metric.AVERAGE;
+        String unit = speed ? units[speedUnit] : metric.unit;
+        float factor = speed ? factors[speedUnit] : 1;
+        String precision = unit.equals("satellites") ? "%.0f" : metric == Metric.G || metric == Metric.DISTANCE ? "%.3f" : "%.2f";
+        gap(body, 16);
+        LinearLayout panel = column();
+        panel.setBackground(glass(24));
+        panel.setPadding(dp(18), dp(18), dp(18), dp(16));
+        panel.addView(label(metric.title, 18, WHITE));
+        gap(panel, 8);
+        TextView high = label(format(precision, series.high * factor) + " " + unit, 25, primary);
+        high.setTypeface(Typeface.MONOSPACE);
+        panel.addView(high);
+        panel.addView(label("Highest · " + recordTime(series.highTime), 13, MUTED));
+        gap(panel, 12);
+        // Snapshot the graph and its labels together while GPS may still be running.
+        float[] samples = Arrays.copyOf(series.values, series.size);
+        panel.addView(new Trend(samples), new LinearLayout.LayoutParams(-1,dp(82)));
+        float low = samples[0], top = low;
+        for (float value : samples) {
+            low = Math.min(low, value);
+            top = Math.max(top, value);
+        }
+        panel.addView(label("Range  " + format(precision, low*factor) + " – " + format(precision, top*factor) + " " + unit, 13, WHITE));
+        gap(panel, 4);
+        panel.addView(label(recordTime(series.times[0]) + (series.size == 1 ? "" : "  →  " + recordTime(series.times[series.size-1])), 13, MUTED));
+        body.addView(panel);
+        return true;
+    }
+
+    private final class Trend extends View {
+        final Paint ink = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Path line = new Path();
+        final float[] points;
+
+        Trend(float[] values) {
+            super(MainActivity.this);
+            points = values;
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            float pad = dp(6), w = getWidth()-2*pad, h = getHeight()-2*pad;
+            ink.setColor(LINE);
+            ink.setStyle(Paint.Style.FILL);
+            for (int i=0; i<=24; i++) for (int j=0; j<=4; j++)
+                canvas.drawCircle(pad+w*i/24, pad+h*j/4, dp(1), ink);
+            float min = points[0], max = min;
+            for (float v : points) {
+                min = Math.min(min, v);
+                max = Math.max(max, v);
+            }
+            line.rewind();
+            float x = pad, y = pad;
+            for (int i=0; i<points.length; i++) {
+                x = pad + (points.length == 1 ? w/2 : w*i/(points.length-1));
+                y = pad + (min == max ? h/2 : h*(max-points[i])/(max-min));
+                if (i == 0) line.moveTo(x,y); else line.lineTo(x,y);
+            }
+            ink.setStyle(Paint.Style.STROKE);
+            ink.setStrokeJoin(Paint.Join.ROUND);
+            ink.setStrokeWidth(dp(2));
+            ink.setColor(primary);
+            canvas.drawPath(line, ink);
+            ink.setStyle(Paint.Style.FILL);
+            canvas.drawCircle(x,y,dp(4),ink);
         }
     }
 
@@ -1629,7 +1822,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         }
     }
 
-    private boolean altitudeView;
+    private boolean altitudeView, savedTab;
     private boolean usesGps() {
         return (mode == Mode.MOTION && !vibrationMode) || mode == Mode.SATELLITES
             || (mode == Mode.COMPASS && trueNorth);
@@ -1646,11 +1839,16 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 StringBuilder rows = new StringBuilder();
                 visible = data.getSatelliteCount();
                 used = 0;
+                float strongest = Float.NEGATIVE_INFINITY;
                 for (int i = 0; i < visible; i++) {
                     if (data.usedInFix(i)) used++;
+                    strongest = Math.max(strongest, data.getCn0DbHz(i));
                     rows.append(format("%s  %03d   %4.1f dB-Hz  %s\n", constellation(data.getConstellationType(i)),
                         data.getSvid(i), data.getCn0DbHz(i), data.usedInFix(i) ? "●" : "○"));
                 }
+                Records.add(Metric.VISIBLE, visible);
+                Records.add(Metric.USED, used);
+                Records.add(Metric.SIGNAL, strongest);
                 satellites = rows.toString();
                 if (mode == Mode.SATELLITES) refresh();
             }
@@ -1684,8 +1882,8 @@ public final class MainActivity extends Activity implements SensorEventListener 
             setText(note, mode == Mode.ANGLE ? "Hold the phone upright. Set a reference, then rotate to the second edge."
                 : mode == Mode.LIGHT ? "Keep the ambient light sensor uncovered." : "Field strength across all three axes.");
         }
-        status.setTextColor(available ? RED : MUTED);
-        instrument.setContentDescription(Float.isNaN(extra) ? "No reading" : mode.name() + " " + extraValue() + " " + extraUnit());
+        status.setTextColor(available ? primary : MUTED);
+        instrument.setContentDescription(Float.isNaN(extra) ? "No reading" : (altitudeView ? "Altitude" : mode.name()) + " " + extraValue() + " " + extraUnit());
     }
 
     private String extraUnit() {
@@ -1700,16 +1898,28 @@ public final class MainActivity extends Activity implements SensorEventListener 
         return format(mode == Mode.SATELLITES && !altitudeView || Math.abs(extra) > 999 ? "%.0f" : "%.1f", extra);
     }
 
+    private void recordField(float[] v) {
+        Records.add(Metric.FIELD, magnitude(v));
+        Records.add(Metric.MX, v[0]);
+        Records.add(Metric.MY, v[1]);
+        Records.add(Metric.MZ, v[2]);
+    }
+
     private void measureExtra(SensorEvent event) {
         float[] v = event.values;
-        if (mode == Mode.LIGHT && event.sensor == lightSensor) extra = v[0];
+        if (mode == Mode.LIGHT && event.sensor == lightSensor) {
+            extra = v[0];
+            Records.add(Metric.LIGHT, extra);
+        }
         else if (mode == Mode.FIELD && event.sensor == magneticSensor) {
             extra = magnitude(v);
+            recordField(v);
             setText(details, format("X %.1f   Y %.1f   Z %.1f µT", v[0], v[1], v[2]));
         } else if (mode == Mode.ANGLE && event.sensor == gravitySensor) {
             haveAngle = Math.hypot(v[0], v[1]) > 2;
             angle = (float)Math.toDegrees(Math.atan2(v[0], v[1]));
             extra = haveAngle ? (angle - reference + 540) % 360 - 180 : Float.NaN;
+            Records.add(Metric.ANGLE, extra);
         }
         refreshSensorReading();
     }
@@ -1744,6 +1954,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
             vibrationCount = 0;
             double elapsed = (timestamp - windowStart) / 1e9;
             dominantVibration = elapsed > 0 ? Spectrum.axisPeak(axisWindow,127/elapsed) : Float.NaN;
+            Records.add(Metric.FREQUENCY, dominantVibration);
         }
     }
 
@@ -1907,7 +2118,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 if (Float.isNaN(db)) continue;
                 float x = left + i * spacing;
                 float fraction = Math.max(0, Math.min(1, soundPressureLevel(db) / 120f));
-                paint.setColor(i >= 38 ? RED : WHITE);
+                paint.setColor(i >= 38 ? primary : WHITE);
                 canvas.drawLine(x, base, x, base - Math.max(dp(1), fraction * (base - top)), paint);
             }
             paint.setStrokeCap(Paint.Cap.BUTT);
@@ -1924,14 +2135,14 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 float tickX = x + (float) Math.sin(radians) * radius;
                 float tickY = y - (float) Math.cos(radians) * radius;
                 dot(canvas, tickX, tickY, dp(i == 0 ? 4 : i % 5 == 0 ? 3 : 1.5f),
-                    i == 0 && live ? RED : i % 5 == 0 ? MUTED : LINE);
+                    i == 0 && live ? primary : i % 5 == 0 ? MUTED : LINE);
             }
             for (int i = 0; i < 4; i++) {
                 double radians = Math.toRadians(i * 90 - angle);
                 float labelRadius = radius * .67f;
                 text(canvas, CARDINALS[i * 2], x + (float) Math.sin(radians) * labelRadius,
                     y - (float) Math.cos(radians) * labelRadius + dp(4),
-                    i == 0 && live ? RED : WHITE, Paint.Align.CENTER);
+                    i == 0 && live ? primary : WHITE, Paint.Align.CENTER);
             }
             dot(canvas, x, y - radius - dp(9), dp(2), WHITE);
             String value = live ? String.format(Locale.US, "%03d°", Math.round(heading) % 360) : "---°";
@@ -1951,7 +2162,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 }
                 if (live) {
                     float scale = gain / Math.max(9.80665f, gain * vibration);
-                    dot(canvas,w/2+r*axes[0]*scale,h*.68f-r*axes[1]*scale,dp(4),RED);
+                    dot(canvas,w/2+r*axes[0]*scale,h*.68f-r*axes[1]*scale,dp(4),primary);
                 }
                 text(canvas,format("±%.2f g",1f/gain),w/2,h*.97f,MUTED,Paint.Align.CENTER);
                 return;
@@ -1961,7 +2172,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
             int lit = live ? Math.round(Math.min(20, vibration * gain)) : 0;
             for (int i = 0; i <= 20; i++) {
                 dot(canvas, left + i * (right - left) / 20, h * .67f, dp(3),
-                    live && i <= lit ? (i >= 15 ? RED : WHITE) : LINE);
+                    live && i <= lit ? (i >= 15 ? primary : WHITE) : LINE);
             }
             text(canvas, "0", left, h * .85f, MUTED, Paint.Align.LEFT);
             text(canvas, gForce ? format("%.2f g", 20 / (gain * 9.80665)) : format("%.0f m/s²", 20f / gain), right, h * .85f, MUTED, Paint.Align.RIGHT);
@@ -1996,7 +2207,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
             for (int tick = -12; tick <= 12; tick++) {
                 float x = left + (tick + 12) * (right - left) / 24;
                 boolean lit = hasReading && tick >= Math.min(0, lastLit) && tick <= Math.max(0, lastLit);
-                dot(canvas, x, h * .67f, dp(tick == 0 ? 4 : 3), lit ? (tick < 0 ? RED : WHITE) : LINE);
+                dot(canvas, x, h * .67f, dp(tick == 0 ? 4 : 3), lit ? (tick < 0 ? primary : WHITE) : LINE);
             }
             text(canvas, "Slowing down", left, h * .85f, MUTED, Paint.Align.LEFT);
             text(canvas, "Speeding up", right, h * .85f, MUTED, Paint.Align.RIGHT);
@@ -2034,7 +2245,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
             float tilt = (float) Math.hypot(bx, by);
             if (haveLevel) {
                 float factor = (radius - dp(15)) / Math.max(20, tilt);
-                dot(canvas, x + bx * factor, y + by * factor, dp(10), tilt <= .5f ? RED : WHITE);
+                dot(canvas, x + bx * factor, y + by * factor, dp(10), tilt <= .5f ? primary : WHITE);
             }
             String value = !haveLevel ? "--.-°" : String.format(Locale.US, "%.1f°", tilt);
             watchDisplay(canvas, value, w * .15f, h * .69f, w * .70f, h * .29f, null);

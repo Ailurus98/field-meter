@@ -1,4 +1,4 @@
-# Field Meter 2.1
+# Field Meter 2.2
 
 A free, MIT-licensed Android instrument dashboard. The Java app processes samples locally with the Android platform APIs. No account, network permission, proprietary analytics, hosted service, MATLAB runtime or third-party libraries are required.
 
@@ -16,7 +16,11 @@ A free, MIT-licensed Android instrument dashboard. The Java app processes sample
 
 Open Settings to choose Dark (default) or Light, adjust digit contrast, keep the screen awake, toggle touch feedback or choose speed units. Tap Full to pin the instrument and hide scrolling controls. Tap Exit or press Back to restore the details. Landscape follows the Android auto-rotate setting. Add the shortcut widget from the launcher. This is an independent project.
 
-Save reading stores a timestamp and displayed measurement on the device. Use History to export a CSV to a destination you choose. The app does not save audio or GPS routes.
+Open **Sound → Advanced** for Spectrum or Vibration. Switch to G-force inside Vibration. **Level** groups Level, Angle and GPS Altitude. Controls, instrument indicators, graphs, the widget and launcher icon use the Android 12+ system accent, with a blue fallback on older devices. Dialogs use background blur where supported.
+
+**History → Records** automatically keeps each metric’s highest value and time, plus a graph of the last 120 active seconds. Each point represents the highest value in a sampled second. Gaps are compressed. Signed readings use the largest numeric value. GPS speed and trip records use accepted satellite fixes. Records are stored locally across sessions, including across calibration changes. Clear records to start fresh. This leaves manual saves intact.
+
+Save reading stores a timestamp and displayed measurement on the device. Use History → Saved to export a CSV to a destination you choose. The app does not save audio or GPS routes.
 
 ## Install
 
@@ -35,6 +39,6 @@ The script produces `build/Field-Meter-unsigned.apk`. Sign it with your own Andr
 ## Run the numerical checks with a JDK
 
 ```sh
-javac -d build/tests app/src/GpsAcceleration.java app/src/Trip.java app/src/Spectrum.java tests/Measurements.java
+javac -d build/tests app/src/GpsAcceleration.java app/src/Trip.java app/src/Series.java app/src/Spectrum.java tests/Measurements.java
 java -cp build/tests app.fieldmeter.tools.Measurements
 ```

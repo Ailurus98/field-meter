@@ -8,12 +8,14 @@ import android.os.*;
 public class TripService extends Service implements LocationListener {
     static boolean running;
     private LocationManager manager;
+    private final GpsAcceleration motion = new GpsAcceleration();
     @Override public IBinder onBind(Intent intent) { return null; }
     @Override public int onStartCommand(Intent intent, int flags, int id) {
         if ("stop".equals(intent.getAction())) {
             stopSelf();
             return START_NOT_STICKY;
         }
+        Records.open(this);
         ResultReceiver feedback = intent.getParcelableExtra("feedback");
         String channel = "trip";
         Notification.Builder builder;
@@ -44,8 +46,13 @@ public class TripService extends Service implements LocationListener {
     @Override public void onLocationChanged(Location fix) {
         if (!fix.hasSpeed() || !(fix.getSpeed() >= 0) || Float.isInfinite(fix.getSpeed())) return;
         if (Build.VERSION.SDK_INT >= 26 && fix.hasSpeedAccuracy() && fix.getSpeedAccuracyMetersPerSecond() > 2) return;
-        if (SystemClock.elapsedRealtimeNanos() - fix.getElapsedRealtimeNanos() < 4000000000L)
+        if (SystemClock.elapsedRealtimeNanos() - fix.getElapsedRealtimeNanos() < 4000000000L
+                && motion.accept(fix.getElapsedRealtimeNanos(), fix.getSpeed())) {
             MainActivity.trip.add(fix.getElapsedRealtimeNanos(),fix.getSpeed());
+            Records.trip(MainActivity.trip, motion.acceleration());
+            if (fix.hasAltitude()) Records.add(Metric.ALTITUDE, fix.getAltitude());
+            if (fix.hasAccuracy()) Records.add(Metric.ACCURACY, fix.getAccuracy());
+        }
     }
     @Override public void onProviderDisabled(String name) { stopSelf(); }
     @Override public void onProviderEnabled(String name) {}
@@ -53,6 +60,7 @@ public class TripService extends Service implements LocationListener {
     @Override public void onDestroy() {
         running = false;
         if (manager != null) manager.removeUpdates(this);
+        Records.flush();
         super.onDestroy();
     }
 }

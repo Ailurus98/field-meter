@@ -4,7 +4,7 @@ public final class Measurements {
     static void near(double value, double expected, double tolerance) {
         if (!(Math.abs(value-expected) <= tolerance)) throw new AssertionError(value+" vs "+expected);
     }
-    public static void main(String[] args) {
+    public static void main(String[] args) throws java.io.IOException {
         short[] tone = new short[4096];
         for (int i=0;i<tone.length;i++) tone[i]=(short)(16384*Math.sin(2*Math.PI*i/32));
         Spectrum frame=Spectrum.analyze(tone,tone.length,32000);
@@ -34,6 +34,24 @@ public final class Measurements {
         near(trip.distance,24,0);
         near(trip.average(),12,0);
         near(trip.maximum,14,0);
-        System.out.println("Signal and trip tests passed");
+        Series graph = new Series();
+        graph.add(1000, Float.NaN);
+        graph.add(1200, Float.POSITIVE_INFINITY);
+        near(graph.size, 0, 0);
+        graph.add(2000, -10);
+        graph.add(2100, -3);
+        graph.add(2150, -8);
+        near(graph.size, 1, 0);
+        near(graph.values[0], -3, 0);
+        for (int i=0; i<Series.LIMIT; i++) graph.add(3000+i*1000, -20-i);
+        Series restored = Series.decode(graph.encode());
+        near(restored.size, Series.LIMIT, 0);
+        near(restored.high, -3, 0);
+        near(restored.highTime, 2100, 0);
+        near(restored.values[0], -20, 0);
+        near(restored.times[0], 3000, 0);
+        restored.add(999000, 0);
+        near(restored.high, 0, 0);
+        System.out.println("Signal, trip and record tests passed");
     }
 }
