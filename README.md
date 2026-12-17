@@ -2,11 +2,13 @@
 
 Measure sound levels, check a shelf with the bubble level, or find true north. Field Meter is a free, open-source Android app with a decibel meter, compass, GPS speedometer, lux meter and magnetometer. It works offline without ads, an account or internet permission.
 
-**[Download the signed APK](https://github.com/Ailurus98/field-meter/releases/latest/download/Field-Meter.apk)** · [Watch the 22-second trailer](docs/media/Field-Meter-Trailer.mp4) · [Release notes](https://github.com/Ailurus98/field-meter/releases/latest)
+**[Download the signed APK](https://github.com/Ailurus98/field-meter/releases/latest/download/Field-Meter.apk)** · [Release notes](https://github.com/Ailurus98/field-meter/releases/latest)
 
 Android 6.0 and later · MIT license · Java
 
-[![Field Meter trailer showing the Android sensor dashboard](docs/media/preview.jpg)](docs/media/Field-Meter-Trailer.mp4)
+## Trailer
+
+https://github.com/user-attachments/assets/18316a0d-c1c2-434e-a6ff-e38b73fe4884
 
 ## Inside the app
 
