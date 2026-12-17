@@ -10,7 +10,7 @@ enum Metric {
     ANGLE("Relative angle", "°"), ALTITUDE("GPS altitude", "m"),
     SPEED("GPS speed", "m/s"), AVERAGE("Trip average", "m/s"), ACCEL("Acceleration", "m/s²"),
     MAGNITUDE("Acceleration magnitude", "m/s²"), DISTANCE("Trip distance", "km"), TIME("Trip time", "s"),
-    NORTH("Magnetic heading", "°"), TRUE("True heading", "°"), LIGHT("Light", "lux"),
+    NORTH("Magnetic heading", "°"), TRUE("True heading", "°"), LIGHT("Light", "lux"), BACK_LIGHT("Back light", "lux"),
     FIELD("Magnetic field", "µT"), MX("Field X", "µT"), MY("Field Y", "µT"), MZ("Field Z", "µT"),
     VISIBLE("Visible satellites", "satellites"), USED("Used in fix", "satellites"),
     SIGNAL("Strongest signal", "dB-Hz"), ACCURACY("Horizontal uncertainty", "m");
