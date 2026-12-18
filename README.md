@@ -1,6 +1,6 @@
 # Field Meter · Android sensor toolbox
 
-Measure sound levels, check a shelf with the bubble level, or find true north. Field Meter is a free, open-source Android app with a decibel meter, compass, GPS speedometer, lux meter and magnetometer. It works offline without ads, an account or internet permission.
+Field Meter is a free, open-source **Android sensor toolbox**. Use the sound meter and compass to check noise levels and find north, or open the GPS speedometer, bubble level, lux meter and magnetometer. The app works offline with no ads, account or internet permission.
 
 **[Download the signed APK](https://github.com/Ailurus98/field-meter/releases/latest/download/Field-Meter.apk)** · [Release notes](https://github.com/Ailurus98/field-meter/releases/latest)
 
@@ -22,7 +22,12 @@ If Field Meter helps you, star the repository to bookmark it or [report a device
 
 ## Instruments
 
-- **Sound and Spectrum** show estimated SPL, energy average, minimum, peak and dominant tone. Choose flat or approximate A-weighting and continuous, 10, 30 or 60 second measurement. Calibrate with a steady sound and a reference meter using the same weighting. Microphone processing, clipping and frequency response limit accuracy.
+### Sound meter and spectrum analyzer
+
+The **decibel meter for Android** estimates sound pressure level (dB SPL) using your phone’s microphone. See the average, minimum, peak and dominant frequency. Choose flat or approximate A-weighting and continuous, 10, 30 or 60 second measurement. For better estimates, calibrate against a reference sound meter using the same weighting. Microphone processing, clipping and frequency response limit accuracy.
+
+### Compass, GPS and other sensors
+
 - **Speed** starts automatically when opened with precise location permission. A fresh location estimate may appear before satellite lock. Trip statistics and acceleration use satellite speed, skipping poor accuracy readings and gaps. Switch between km/h, mph and knots. Trip totals are held in memory.
 - **GPS** continues across instruments. To track while the app is off screen, enable Continue GPS in background and allow notifications. Stop background tracking in the notification or pause GPS in the app. Keeping GPS active uses additional battery.
 - **Satellites and Altitude** show available GNSS data, fix accuracy and WGS84 ellipsoid height. No pressure sensor is used.
