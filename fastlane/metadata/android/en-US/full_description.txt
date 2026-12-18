@@ -1,0 +1,5 @@
+Use your phone as a sound meter, compass, bubble level, angle gauge, GPS speedometer and light meter. View live graphs and check peak readings, or explore vibration, G-force and the audio spectrum.
+
+Records stay on your device. Save individual readings and export them as CSV files. The app works offline without an account.
+
+The sound meter uses the microphone and gives estimates that you can calibrate against a reference meter. GPS tools and true north use location. Optional background trip tracking runs with a visible notification. Available instruments depend on your phone’s sensors.

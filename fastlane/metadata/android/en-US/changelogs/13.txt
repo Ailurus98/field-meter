@@ -1,0 +1,1 @@
+New compass dial with magnetic and true north, field strength and accuracy. Light, Magnetic and G-force now show live graphs and maximum readings. Switch between front and rear light sensors on supported devices.
