@@ -37,7 +37,9 @@ The **decibel meter for Android** estimates sound pressure level (dB SPL) using 
 
 ## Display and privacy
 
-Open Settings to choose Dark (default) or Light, adjust digit contrast, keep the screen awake, toggle touch feedback or choose speed units. Tap Full to pin the instrument and hide scrolling controls. Tap Exit or press Back to restore the details. Landscape follows the Android auto-rotate setting. Add the shortcut widget from the launcher. This is an independent project.
+Tap the sliders icon to open Settings and choose Dark (default) or Light, adjust digit contrast, keep the screen awake, toggle touch feedback or choose speed units. Tap the four corners to expand an instrument. Tap them again or press Back to restore the details. The clock icon opens History. Landscape follows the Android auto-rotate setting. Add the shortcut widget from the launcher. This is an independent project.
+
+Dark mode keeps a pure black background behind the glass controls. In light mode, panels refract the app’s backdrop on Android 13 and newer with hardware acceleration. Older devices use translucent panels.
 
 Open **Sound → Advanced** for Spectrum and Vibration. Open **Speed → Advanced** for G-force and Satellites. Light, Magnetic and G-force show a live graph and all-time maximum below the reading. **Level** groups Level, Angle and GPS Altitude. Controls, instrument indicators, graphs, the widget and launcher icon use the Android 12+ system accent, with a blue fallback on older devices. Dialogs use background blur where supported.
 

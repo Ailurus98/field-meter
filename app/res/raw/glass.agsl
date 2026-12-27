@@ -1,0 +1,56 @@
+uniform shader scene;
+uniform float2 origin;
+uniform float2 scale;
+uniform float2 size;
+uniform float radius;
+uniform float dp;
+uniform float light;
+uniform float quiet;
+uniform float selected;
+uniform float3 accent;
+uniform float2 touch;
+uniform float pressure;
+
+half4 main(float2 xy) {
+    // Signed distance to the inside of a rounded rectangle and its outward normal.
+    float2 p = xy - size * 0.5;
+    float2 q = abs(p) - size * 0.5 + radius;
+    float2 corner = max(q, 0.0);
+    float d = max(0.0, radius - length(corner) - min(max(q.x, q.y), 0.0)) / dp;
+    float2 n = sign(p) * (length(corner) > 0.001
+        ? normalize(corner) : (q.x > q.y ? float2(1, 0) : float2(0, 1)));
+
+    // Bend the backdrop towards the centre through the curved lip of the lens.
+    float bevel = min(15.0, radius * 0.56 / dp);
+    float edge = max(0.0, 1.0 - d / bevel);
+    float bend = edge * edge * (2.0 + pressure * 0.65) * bevel;
+    float2 uv = (origin + xy - dp * bend * n - p * (0.085 + pressure * 0.04)) * scale;
+    float2 blur = dp * scale * mix(4.0, 0.5, edge);
+    float2 crossBlur = float2(blur.y, -blur.x);
+    float3 bg = (scene.eval(uv + blur).rgb + scene.eval(uv - blur).rgb
+              + scene.eval(uv + crossBlur).rgb + scene.eval(uv - crossBlur).rgb) * 0.25;
+
+    float2 pos = xy / size;
+    float3 tint = mix(float3(0.23, 0.23, 0.245), float3(1.0), light);
+    float3 glass = mix(bg, tint, 0.36 + light * (0.08 + 0.19 * quiet) - edge * 0.23);
+    glass = mix(glass, accent, selected * 0.92);
+    float sheen = max(0.0, 1.0 - pos.x * 0.46 - pos.y * 0.88);
+    glass += (0.018 + 0.069 * sheen * sheen) * (1.0 - light * 0.7);
+    glass -= 0.026 * smoothstep(0.55, 1.0, pos.y);
+
+    // Two broad opposing light sources reflect most strongly at the corners.
+    float2 key = normalize(float2(-0.62, -0.79) + 0.48 * p / size);
+    float facing = dot(n, key);
+    float spec = pow(abs(facing), 4.0);
+    float glint = 1.0 - smoothstep(0.4, 1.35, d);
+    float inner = 1.0 - smoothstep(0.0, 5.0, d);
+    float spot = max(0.0, 1.0 - length(xy - touch) / (dp * 138.0));
+    glass *= 1.0 - 0.073 * edge * edge * (1.0 - spec);
+    glass += pressure * spot * (mix(0.11, -0.065, light) + inner * 0.32);
+    // A softer internal reflection just inside the polished perimeter.
+    float caustic = (1.0 - smoothstep(0.0, 3.0, abs(d - 3.0))) * spec;
+    glass += float3(0.05, 0.076, 0.093) * caustic;
+    glass = mix(glass, float3(1.0), min(1.0, (0.14 + 0.4 * light + spec * 0.72) * glint
+        + (0.02 + spec * 0.14) * inner + 0.04 * edge * max(-facing, 0.0)));
+    return half4(clamp(glass, 0.0, 1.0), 1.0);
+}

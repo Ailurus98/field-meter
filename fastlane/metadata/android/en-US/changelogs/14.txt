@@ -1,0 +1,1 @@
+Glass controls and a pure black dark theme. Open Settings with the sliders icon and History with the clock. Settings keep your scroll position as you make changes. Optional touch feedback pauses during sensitive measurements.

@@ -13,8 +13,7 @@ import android.content.pm.PackageManager;
 import android.os.Build;
 import android.graphics.*;
 import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.RippleDrawable;
-import android.content.res.ColorStateList;
+import android.graphics.drawable.Drawable;
 import android.hardware.*;
 import android.location.Location;
 import android.location.LocationListener;
@@ -29,13 +28,14 @@ import android.provider.Settings;
 import android.text.InputType;
 import android.view.*;
 import android.widget.*;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class MainActivity extends Activity implements SensorEventListener {
-    private int BLACK = 0xff000000, CARD = 0xff1c1c1c, LINE = 0xff383838;
+    private int BLACK = 0xff000000, LINE = 0xff383838;
     private int WHITE = 0xfff5f4ee, MUTED = 0xffb8b8b3;
     private int primary;
     private static final float FLOOR_DB = -100f;
@@ -45,7 +45,15 @@ public final class MainActivity extends Activity implements SensorEventListener 
     private static final int MIC_PERMISSION = 10;
     private static final int GPS_PERMISSION = 11;
     private static final String ACCEL_UNITS = "m/s²";
-    private enum Mode { HOME, SOUND, LEVEL, MOTION, COMPASS, LIGHT, FIELD, ANGLE, SATELLITES, SENSORS, LOG }
+    enum Mode {
+        HOME, SOUND, LEVEL, MOTION, COMPASS, LIGHT, FIELD, ANGLE, SATELLITES, SENSORS, LOG;
+
+        boolean allowsHaptics(boolean micActive, boolean vibrationMode) {
+            // The motor can disturb the microphone, motion sensors and magnetometer.
+            if (micActive || vibrationMode) return false;
+            return this != LEVEL && this != ANGLE && this != COMPASS && this != FIELD;
+        }
+    }
     private static final String[] CARDINALS = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
     private final ExecutorService audioWorker = Executors.newSingleThreadExecutor();
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -130,7 +138,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         applyTheme();
         if (state == null) readShortcut(getIntent());
         scroll = new ScrollView(this);
-        scroll.setBackgroundColor(BLACK);
+        scroll.setOnScrollChangeListener((v,x,y,oldX,oldY) -> Glass.scroll(scroll));
         scroll.setFillViewport(true);
         viewport = column();
         viewport.setOnApplyWindowInsetsListener((view, insets) -> {
@@ -219,11 +227,18 @@ public final class MainActivity extends Activity implements SensorEventListener 
         return bg;
     }
 
-    private GradientDrawable glass(int radius) {
-        GradientDrawable panel = shape(CARD, radius, LINE);
-        panel.setOrientation(GradientDrawable.Orientation.TL_BR);
-        panel.setColors(new int[]{light ? 0xffffffff : 0xff292929, CARD, light ? 0xfff9f9f7 : 0xff121212});
-        return panel;
+    private Glass backdrop;
+
+    private void applyGlass() {
+        if (backdrop == null || !backdrop.matches(light, primary)) {
+            backdrop = new Glass(viewport, light, primary);
+            viewport.setBackground(backdrop);
+        }
+        backdrop.setQuiet(settingsOpen || mode != Mode.HOME);
+    }
+
+    private Drawable glass(int radius) {
+        return backdrop.pane(radius, false);
     }
 
     private void enter(View view) {
@@ -239,7 +254,29 @@ public final class MainActivity extends Activity implements SensorEventListener 
         parent.addView(new Space(this), new LinearLayout.LayoutParams(1, dp(amount)));
     }
 
+    // Check after the action. It may have started a sensitive meter, stopped it,
+    // or rebuilt the screen. Settings and dialogs can leave that meter running.
+    private void feedback(Haptic cue) {
+        if (cue == Haptic.NONE || !foreground || !haptics || !mode.allowsHaptics(micActive, vibrationMode)) return;
+        viewport.performHapticFeedback(cue.effect(Build.VERSION.SDK_INT));
+    }
+
+    private interface ControlAction {
+        Haptic run();
+    }
+
+    private ControlAction tap(Runnable action) {
+        return () -> {
+            action.run();
+            return Haptic.TAP;
+        };
+    }
+
     private TextView button(String name, Runnable action) {
+        return button(name, tap(action));
+    }
+
+    private TextView button(String name, ControlAction action) {
         TextView view = new Button(this);
         view.setAllCaps(false);
         view.setText(name);
@@ -250,10 +287,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         view.setGravity(Gravity.CENTER);
         view.setPadding(dp(7), dp(4), dp(7), dp(4));
         pressMotion(view);
-        view.setOnClickListener(v -> {
-            if (haptics) v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-            action.run();
-        });
+        view.setOnClickListener(v -> feedback(action.run()));
         styleButton(view, false);
         return view;
     }
@@ -261,20 +295,21 @@ public final class MainActivity extends Activity implements SensorEventListener 
     private void pressMotion(View view) {
         android.animation.StateListAnimator motion = new android.animation.StateListAnimator();
         for (boolean pressed : new boolean[]{true, false}) {
-            float scale = pressed ? .955f : 1f;
-            motion.addState(pressed ? new int[]{android.R.attr.state_pressed} : new int[0],
-                android.animation.ObjectAnimator.ofPropertyValuesHolder(view,
+            float scale = pressed ? .967f : 1f;
+            android.animation.ObjectAnimator animation = android.animation.ObjectAnimator.ofPropertyValuesHolder(view,
                     android.animation.PropertyValuesHolder.ofFloat(View.SCALE_X, scale),
                     android.animation.PropertyValuesHolder.ofFloat(View.SCALE_Y, scale))
-                    .setDuration(pressed ? 90 : 180));
+                    .setDuration(pressed ? 100 : 320);
+            animation.setInterpolator(pressed ? new android.view.animation.DecelerateInterpolator()
+                : new android.view.animation.OvershootInterpolator(1.45f));
+            motion.addState(pressed ? new int[]{android.R.attr.state_pressed} : new int[0], animation);
         }
         view.setStateListAnimator(motion);
     }
 
     private void styleButton(TextView view, boolean selected) {
         view.setTextColor(selected ? BLACK : WHITE);
-        view.setBackground(new RippleDrawable(ColorStateList.valueOf(0x38777777),
-                selected ? shape(primary, 24, 0) : glass(24), null));
+        view.setBackground(backdrop.pane(26, selected));
     }
 
     private void addPair(LinearLayout row, View left, View right, int height) {
@@ -301,7 +336,10 @@ public final class MainActivity extends Activity implements SensorEventListener 
     }
 
     private TextView tab(String title, boolean selected, Runnable run) {
-        TextView view = button(title, run);
+        TextView view = button(title, () -> {
+            run.run();
+            return selected ? Haptic.NONE : Haptic.SELECT;
+        });
         styleButton(view, selected);
         view.setSelected(selected);
         return view;
@@ -469,10 +507,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
             body.addView(details);
             if (mode == Mode.ANGLE) action("Set reference", () -> { if (haveAngle) { reference = angle; extra = 0; } refresh(); });
             if (mode == Mode.SATELLITES) {
-                mainButton = button("", () -> {
-                    gpsManuallyPaused = gpsActive;
-                    if (gpsActive) stopGps(); else requestGps();
-                });
+                mainButton = button("", this::toggleGps);
                 body.addView(mainButton, new LinearLayout.LayoutParams(-1, dp(48)));
             }
             addNote();
@@ -537,6 +572,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
             TextView reset = button("Reset readings", () -> {
                 resetSound();
                 refresh();
+                return Haptic.CONFIRM;
             });
             body.addView(reset, new LinearLayout.LayoutParams(-1, dp(46)));
             gap(body, 9);
@@ -549,19 +585,22 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 SOUND_UNITS = weighted ? "dBA" : "dB SPL";
                 resetSound();
                 showMode();
+                return weighted ? Haptic.ON : Haptic.OFF;
             });
             action("Duration · " + (duration == 0 ? "continuous" : duration + " s"), () -> {
                 duration = duration == 0 ? 10 : duration == 10 ? 30 : duration == 30 ? 60 : 0;
                 scheduleStop();
                 showMode();
+                return Haptic.SELECT;
             });
         } else if (mode == Mode.MOTION) {
             action("Units · " + units[speedUnit], () -> {
                 speedUnit = (speedUnit + 1) % units.length;
                 prefs.edit().putInt("unit", speedUnit).apply();
                 showMode();
+                return Haptic.SELECT;
             });
-            action("Reset trip", () -> { trip = new Trip(); refresh(); });
+            action("Reset trip", () -> { trip = new Trip(); refresh(); return Haptic.CONFIRM; });
             backgroundButton = button("", this::toggleBackground);
             gap(body, 12);
             body.addView(backgroundButton, new LinearLayout.LayoutParams(-1, dp(49)));
@@ -577,38 +616,48 @@ public final class MainActivity extends Activity implements SensorEventListener 
         body.addView(note);
     }
 
-    private void handleMainAction() {
+    private Haptic toggleGps() {
+        gpsManuallyPaused = gpsActive;
+        if (gpsActive) {
+            stopGps();
+            return Haptic.OFF;
+        }
+        requestGps();
+        return gpsActive ? Haptic.ON : Haptic.TAP;
+    }
+
+    private Haptic handleMainAction() {
         switch (mode) {
             case SOUND:
-                if (micActive) stopMic(); else requestMic();
-                break;
+                if (micActive) {
+                    stopMic();
+                    return Haptic.OFF;
+                }
+                requestMic();
+                return Haptic.NONE;
             case LEVEL:
                 zeroLevel();
-                break;
+                return Haptic.NONE;
             case MOTION:
-                if (gpsActive) {
-                    gpsManuallyPaused = true;
-                    stopGps();
-                } else {
-                    gpsManuallyPaused = false;
-                    requestGps();
-                }
-                break;
+                return toggleGps();
+            default:
+                return Haptic.NONE;
         }
     }
 
-    private void handleAuxAction() {
+    private Haptic handleAuxAction() {
         switch (mode) {
             case SOUND:
-                calibrateSound();
-                break;
+                return calibrateSound();
             case LEVEL:
                 clearZero();
-                break;
+                return Haptic.NONE;
             case MOTION:
                 if (vibrationMode) vibrationPeak = Float.NaN; else motion.resetPeak();
                 refresh();
-                break;
+                return Haptic.CONFIRM;
+            default:
+                return Haptic.NONE;
         }
     }
 
@@ -1065,7 +1114,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         page.addView(panel);
         dialog.setContentView(page);
         Window window=dialog.getWindow();
-        GradientDrawable surface = glass(28);
+        Drawable surface = backdrop.dialog(28);
         window.setBackgroundDrawable(surface);
         if (Build.VERSION.SDK_INT >= 31 && getWindowManager().isCrossWindowBlurEnabled()) {
             window.setBackgroundBlurRadius(dp(32));
@@ -1077,7 +1126,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         return dialog;
     }
 
-    private void promptActions(LinearLayout panel,Dialog dialog,String title,Runnable confirm) {
+    private void promptActions(LinearLayout panel,Dialog dialog,String title,ControlAction confirm) {
         gap(panel,12);
         LinearLayout actions=row();
         TextView primary=button(title,confirm);
@@ -1089,22 +1138,27 @@ public final class MainActivity extends Activity implements SensorEventListener 
     private void prompt(String title,String help,String action,Runnable confirm) {
         LinearLayout panel=promptPanel(title,help);
         Dialog dialog=panelDialog(panel);
-        promptActions(panel,dialog,action,() -> { dialog.dismiss(); confirm.run(); });
+        promptActions(panel,dialog,action,() -> {
+            dialog.dismiss();
+            confirm.run();
+            return Haptic.CONFIRM;
+        });
         dialog.show();
     }
 
-    private void calibrateSound() {
+    private Haptic calibrateSound() {
         if (Float.isNaN(current) || current <= FLOOR_DB + 1) {
             if (!Float.isNaN(offset)) {
                 prompt("Calibrate sound", "Measure a steady sound before setting a reference.",
                     "Reset calibration", this::clearSoundCalibration);
-                return;
+                return Haptic.TAP;
             }
             notice("Measure a steady sound first.");
-            return;
+            return Haptic.REJECT;
         }
         float captured = samples > 0 && micActive ? recentAverage() : current;
         EditText reference = new EditText(this);
+        reference.setHapticFeedbackEnabled(haptics && !micActive);
         reference.setTextColor(WHITE);
         reference.setHintTextColor(MUTED);
         reference.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
@@ -1128,17 +1182,21 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 prefs.edit().putFloat("offset", offset).apply();
                 refresh();
                 dialog.dismiss();
+                return Haptic.CONFIRM;
             } catch (NumberFormatException invalid) {
                 error.setText("Enter a reading from 0 to 160.");
                 error.setVisibility(View.VISIBLE);
+                return Haptic.REJECT;
             }
         });
         gap(panel,12);
         panel.addView(button("Reset calibration",() -> {
             clearSoundCalibration();
             dialog.dismiss();
+            return Haptic.CONFIRM;
         }),-1,dp(50));
         dialog.show();
+        return Haptic.TAP;
     }
 
     private void clearSoundCalibration() {
@@ -1374,18 +1432,21 @@ public final class MainActivity extends Activity implements SensorEventListener 
     private TextView backgroundButton;
     private boolean pendingBackground;
 
-    private void toggleBackground() {
+    private Haptic toggleBackground() {
         Intent intent = new Intent(this, TripService.class);
-        if (TripService.running) stopService(intent);
-        else {
+        Haptic cue = Haptic.TAP;
+        if (TripService.running) {
+            stopService(intent);
+            cue = Haptic.OFF;
+        } else {
             if (!gpsActive) {
                 notice("Start GPS first");
-                return;
+                return Haptic.REJECT;
             }
             if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
                     != PackageManager.PERMISSION_GRANTED) {
                 requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 81);
-                return;
+                return Haptic.TAP;
             }
             intent.putExtra("feedback", new android.os.ResultReceiver(handler) {
                 @Override protected void onReceiveResult(int code, Bundle data) {
@@ -1398,15 +1459,20 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 else startService(intent);
             } catch (SecurityException | IllegalStateException denied) {
                 notice("Background GPS unavailable");
+                cue = Haptic.REJECT;
             }
         }
         handler.postDelayed(this::refreshGps, 350);
+        return cue;
     }
     private Location position;
     private GnssStatus.Callback satelliteCallback;
     private String satellites = "";
     private int used, visible;
-    private final Runnable stopTimer = this::stopMic;
+    private final Runnable stopTimer = () -> {
+        stopMic();
+        if (samples > 0) feedback(Haptic.CONFIRM);
+    };
 
     private String format(String pattern, Object... values) {
         return String.format(Locale.US, pattern, values);
@@ -1418,7 +1484,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
 
     @Override public void onConfigurationChanged(Configuration config) {
         super.onConfigurationChanged(config);
-        if (settingsOpen) showSettings(0); else showMode();
+        if (settingsOpen) showSettings(); else showMode();
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -1444,9 +1510,8 @@ public final class MainActivity extends Activity implements SensorEventListener 
 
     private void applyTheme() {
         BLACK = light ? 0xfff2f2ef : Color.BLACK;
-        CARD = light ? Color.WHITE : 0xff191919;
-        WHITE = light ? 0xff131313 : 0xfff5f4ee;
-        MUTED = light ? 0xff545451 : 0xffb8b8b3;
+        WHITE = light ? 0xff101729 : 0xfffafbff;
+        MUTED = light ? 0xff36445c : 0xffd0d9ed;
         LINE = light ? 0xffdadad6 : 0xff373737;
         primary = Build.VERSION.SDK_INT >= 31
             ? getColor(light ? android.R.color.system_accent1_600 : android.R.color.system_accent1_200)
@@ -1466,6 +1531,10 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 else bars.show(WindowInsets.Type.systemBars());
             }
         }
+        applyAwake();
+    }
+
+    private void applyAwake() {
         if (awake) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
@@ -1476,7 +1545,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
     private void settings() {
         previousScroll = scroll.getScrollY();
         settingsOpen = true;
-        showSettings(0);
+        showSettings();
     }
 
     private void closeSettings() {
@@ -1485,74 +1554,119 @@ public final class MainActivity extends Activity implements SensorEventListener 
         scroll.post(() -> scroll.scrollTo(0, previousScroll));
     }
 
-    private void showSettings(int y) {
+    private void showSettings() {
+        ArrayList<Runnable> restyle = new ArrayList<>();
         applyTheme();
         viewport.removeAllViews();
-        viewport.setBackgroundColor(BLACK);
+        applyGlass();
         LinearLayout header = row();
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setPadding(dp(20),dp(12),dp(20),dp(12));
-        header.addView(label("Settings",28,WHITE),new LinearLayout.LayoutParams(0,-2,1));
-        header.addView(button("Done",this::closeSettings),dp(86),dp(48));
+        TextView title = label("Settings",30,WHITE);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        title.setLetterSpacing(-0.025f);
+        restyle.add(() -> title.setTextColor(WHITE));
+        header.addView(title,new LinearLayout.LayoutParams(0,-2,1));
+        TextView done = button("Done",this::closeSettings);
+        restyle.add(() -> {
+            applyGlass();
+            styleButton(done,false);
+        });
+        header.addView(done,dp(86),dp(48));
         viewport.addView(header);
         ScrollView page = new ScrollView(this);
+        page.setOnScrollChangeListener((v,x,y,oldX,oldY) -> Glass.scroll(page));
         viewport.addView(page,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout list = column();
         list.setPadding(dp(20),dp(12),dp(20),dp(28));
         page.addView(list);
-        if (y == 0) enter(list);
-        list.addView(label("Appearance",19,WHITE));
+        enter(list);
+        TextView appearance = label("Appearance",19,WHITE);
+        restyle.add(() -> appearance.setTextColor(WHITE));
+        list.addView(appearance);
         gap(list,14);
         Runnable update = () -> {
             prefs.edit().putBoolean("light",light).putBoolean("awake",awake)
                 .putBoolean("contrast",darkDigits).putBoolean("haptics",haptics)
                 .putInt("unit",speedUnit).apply();
-            showSettings(page.getScrollY());
+        };
+        Runnable changeTheme = () -> {
+            light = !light;
+            applyTheme();
+            for (Runnable style : restyle) style.run();
+            update.run();
         };
         LinearLayout themes = row();
-        TextView dark = button("Dark",() -> { light=false; update.run(); });
-        TextView bright = button("Light",() -> { light=true; update.run(); });
-        styleButton(dark,!light);
-        styleButton(bright,light);
-        dark.setSelected(!light);
-        bright.setSelected(light);
+        TextView dark = settingTab("Dark",() -> !light,changeTheme,restyle);
+        TextView bright = settingTab("Light",() -> light,changeTheme,restyle);
         addPair(themes,dark,bright,dp(52));
         list.addView(themes);
         gap(list,16);
-        setting(list,"High contrast digits","Increase meter contrast and hide inactive segments.",
-            darkDigits,() -> { darkDigits=!darkDigits; update.run(); });
+        setting(list,restyle,"High contrast digits","Increase meter contrast and hide inactive segments.",
+            () -> darkDigits,() -> { darkDigits=!darkDigits; update.run(); });
         gap(list,26);
-        list.addView(label("Measurements",19,WHITE));
+        TextView measurements = label("Measurements",19,WHITE);
+        restyle.add(() -> measurements.setTextColor(WHITE));
+        list.addView(measurements);
         gap(list,14);
-        setting(list,"Keep screen awake","Prevent sleep while Field Meter is open.",
-            awake,() -> { awake=!awake; update.run(); });
-        setting(list,"Touch feedback","Vibrate briefly when tapping controls.",
-            haptics,() -> { haptics=!haptics; update.run(); });
+        setting(list,restyle,"Keep screen awake","Prevent sleep while Field Meter is open.",
+            () -> awake,() -> { awake=!awake; applyAwake(); update.run(); });
+        setting(list,restyle,"Touch feedback","Vibrate on taps and when a sound timer ends. Stays off when vibration could affect a reading.",
+            () -> haptics,() -> { haptics=!haptics; update.run(); });
         gap(list,12);
-        list.addView(label("Speed units",17,WHITE));
+        TextView speed = label("Speed units",17,WHITE);
+        restyle.add(() -> speed.setTextColor(WHITE));
+        list.addView(speed);
         gap(list,12);
         LinearLayout choices = row();
+        ArrayList<Runnable> unitStyles = new ArrayList<>();
         for (int i=0;i<units.length;i++) {
             int index=i;
-            TextView choice=button(units[i],() -> { speedUnit=index; update.run(); });
-            styleButton(choice,i==speedUnit);
-            choice.setSelected(i==speedUnit);
+            TextView choice=settingTab(units[i],() -> index==speedUnit,() -> {
+                speedUnit=index;
+                for (Runnable style : unitStyles) style.run();
+                update.run();
+            },unitStyles);
             if(i>0) choices.addView(new Space(this),dp(12),1);
             choices.addView(choice,new LinearLayout.LayoutParams(0,dp(50),1));
         }
         list.addView(choices);
-        page.post(() -> page.scrollTo(0,y));
+        restyle.addAll(unitStyles);
     }
 
-    private void setting(LinearLayout list, String title, String hint, boolean enabled, Runnable change) {
+    private interface Selection {
+        boolean selected();
+    }
+
+    private TextView settingTab(String title, Selection state, Runnable change, ArrayList<Runnable> styles) {
+        TextView choice = button(title, () -> {
+            if (state.selected()) return Haptic.NONE;
+            change.run();
+            return Haptic.SELECT;
+        });
+        Runnable style = () -> {
+            choice.setSelected(state.selected());
+            styleButton(choice,choice.isSelected());
+        };
+        styles.add(style);
+        style.run();
+        return choice;
+    }
+
+    private void setting(LinearLayout list, ArrayList<Runnable> restyle, String title, String hint, Selection state, Runnable change) {
         LinearLayout item=row();
         item.setGravity(Gravity.CENTER_VERTICAL);
         item.setPadding(dp(18),dp(18),dp(18),dp(18));
-        item.setBackground(new RippleDrawable(ColorStateList.valueOf(0x35777777),shape(CARD,22,LINE),null));
+        Runnable background = () -> item.setBackground(glass(22));
+        background.run();
+        restyle.add(background);
         LinearLayout copy=column();
-        copy.addView(label(title,17,WHITE));
+        TextView name = label(title,17,WHITE);
+        restyle.add(() -> name.setTextColor(WHITE));
+        copy.addView(name);
         gap(copy,6);
         TextView help=label(hint,14,MUTED);
+        restyle.add(() -> help.setTextColor(MUTED));
         help.setLineSpacing(dp(2),1);
         copy.addView(help);
         item.addView(copy,new LinearLayout.LayoutParams(0,-2,1));
@@ -1561,6 +1675,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
             final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
             @Override protected void onDraw(Canvas canvas) {
                 float r=getHeight()/2f;
+                boolean enabled = state.selected();
                 p.setColor(enabled?primary:LINE);
                 canvas.drawRoundRect(0,0,getWidth(),getHeight(),r,r,p);
                 p.setColor(enabled?BLACK:WHITE);
@@ -1568,30 +1683,95 @@ public final class MainActivity extends Activity implements SensorEventListener 
             }
         };
         item.addView(toggle,dp(48),dp(28));
-        item.setContentDescription(title+", "+(enabled?"On":"Off")+". "+hint);
+        restyle.add(toggle::invalidate);
+        Runnable describe = () -> item.setContentDescription(title+", "+(state.selected()?"On":"Off")+". "+hint);
+        describe.run();
         item.setOnClickListener(v -> {
-            if(haptics) v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
             change.run();
+            toggle.invalidate();
+            describe.run();
+            feedback(state.selected() ? Haptic.ON : Haptic.OFF);
         });
         list.addView(item);
         gap(list,14);
     }
 
     private void action(String name, Runnable run) {
+        action(name, tap(run));
+    }
+
+    private void action(String name, ControlAction run) {
         gap(body, 12);
         body.addView(button(name, run), new LinearLayout.LayoutParams(-1, dp(48)));
     }
 
+    private enum HeaderIcon { BACK, HISTORY, SETTINGS, FULL, EXIT }
+
+    private View headerButton(HeaderIcon icon, String description, ControlAction action) {
+        View button = new View(this) {
+            final Paint pen = new Paint(Paint.ANTI_ALIAS_FLAG);
+            @Override public CharSequence getAccessibilityClassName() { return Button.class.getName(); }
+            @Override protected void onDraw(Canvas c) {
+                c.save();
+                float scale = getWidth() / 48f;
+                c.scale(scale, scale);
+                pen.setColor(WHITE);
+                pen.setStyle(Paint.Style.STROKE);
+                pen.setStrokeWidth(2f);
+                pen.setStrokeCap(Paint.Cap.ROUND);
+                switch (icon) {
+                    case BACK:
+                        c.drawLine(27, 15, 18, 24, pen);
+                        c.drawLine(18, 24, 27, 33, pen);
+                        break;
+                    case HISTORY:
+                        c.drawArc(14, 14, 34, 34, 207, 310, false, pen);
+                        c.drawLine(14, 14, 14, 20, pen);
+                        c.drawLine(14, 20, 20, 20, pen);
+                        c.drawLine(24, 18, 24, 24, pen);
+                        c.drawLine(24, 24, 28, 26.5f, pen);
+                        break;
+                    case SETTINGS:
+                        for (int i = 0; i < 3; i++) {
+                            float y = 16 + i * 8, x = i == 1 ? 20 : 28;
+                            c.drawLine(14, y, x - 2.6f, y, pen);
+                            c.drawCircle(x, y, 2.6f, pen);
+                            c.drawLine(x + 2.6f, y, 34, y, pen);
+                        }
+                        break;
+                    case FULL:
+                    case EXIT:
+                        float a = icon == HeaderIcon.FULL ? 15 : 21;
+                        float b = 36 - a;
+                        for (int i = 0; i < 4; i++) {
+                            c.drawLine(a, a, b, a, pen);
+                            c.drawLine(a, a, a, b, pen);
+                            c.rotate(90, 24, 24);
+                        }
+                        break;
+                }
+                c.restore();
+            }
+        };
+        button.setContentDescription(description);
+        if (Build.VERSION.SDK_INT >= 26) button.setTooltipText(description);
+        button.setFocusable(true);
+        button.setBackground(glass(24));
+        button.setElevation(dp(3));
+        pressMotion(button);
+        button.setOnClickListener(v -> feedback(action.run()));
+        return button;
+    }
+
     private void buildHeader() {
         applyTheme();
-        viewport.setBackgroundColor(BLACK);
+        applyGlass();
         viewport.removeAllViews();
         scroll.removeAllViews();
         root = column();
         if (focusMode) {
             viewport.addView(root, new LinearLayout.LayoutParams(-1, -1));
         } else {
-            scroll.setBackgroundColor(BLACK);
             scroll.addView(root);
             scroll.scrollTo(0, 0);
             viewport.addView(scroll, new LinearLayout.LayoutParams(-1, -1));
@@ -1601,35 +1781,39 @@ public final class MainActivity extends Activity implements SensorEventListener 
         status = null;
         details = null;
         LinearLayout header = row();
+        header.setClipChildren(false);
         header.setGravity(Gravity.CENTER_VERTICAL);
         boolean home = mode == Mode.HOME;
-        if (!home && !focusMode) header.addView(button("‹ Back", this::onBackPressed), dp(70), dp(48));
+        if (!home && !focusMode)
+            header.addView(headerButton(HeaderIcon.BACK, "Back", tap(this::onBackPressed)), dp(48), dp(48));
         String title = home ? "Field Meter" : mode == Mode.LOG ? "history" :
             mode == Mode.FIELD ? "magnetic" : mode == Mode.SATELLITES && altitudeView ? "altitude" :
             mode == Mode.SOUND && spectrum ? "spectrum" : mode == Mode.MOTION ? (vibrationMode ? (gForce ? "g-force" : "vibration") : "speed") :
             mode.name().toLowerCase(Locale.US);
         title = Character.toUpperCase(title.charAt(0)) + title.substring(1);
-        TextView name = label(title, home ? 28 : 19, WHITE);
+        TextView name = label(title, home ? 30 : 19, WHITE);
+        name.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        name.setLetterSpacing(-0.025f);
         name.setSingleLine();
-        if (Build.VERSION.SDK_INT >= 26) name.setAutoSizeTextTypeUniformWithConfiguration(11,home ? 28 : 19,1,2);
+        if (Build.VERSION.SDK_INT >= 26) name.setAutoSizeTextTypeUniformWithConfiguration(11,home ? 30 : 19,1,2);
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         name.setPadding(dp(home || focusMode ? 0 : 12), 0, dp(6), 0);
         header.addView(name, new LinearLayout.LayoutParams(0, dp(48), 1));
         name.setGravity(Gravity.CENTER_VERTICAL);
         if (home) {
-            TextView historyButton = button("History", () -> selectMode(Mode.LOG));
-            styleButton(historyButton, true);
-            header.addView(historyButton, dp(82), dp(48));
+            header.addView(headerButton(HeaderIcon.HISTORY, "History", tap(() -> selectMode(Mode.LOG))), dp(48), dp(48));
         }
         if (!home && mode != Mode.SENSORS && mode != Mode.LOG) {
-            header.addView(button(focusMode ? "Exit" : "Full", () -> {
+            header.addView(headerButton(focusMode ? HeaderIcon.EXIT : HeaderIcon.FULL,
+                focusMode ? "Exit full screen" : "Full screen", () -> {
                 focusMode = !focusMode;
                 showMode();
-            }), dp(60), dp(48));
+                return focusMode ? Haptic.ON : Haptic.OFF;
+            }), dp(48), dp(48));
         }
         if (!focusMode) {
             header.addView(new Space(this), dp(12), 1);
-            header.addView(button("Settings", this::settings), dp(86), dp(48));
+            header.addView(headerButton(HeaderIcon.SETTINGS, "Settings", tap(this::settings)), dp(48), dp(48));
         }
         root.addView(header);
         gap(root, landscape() ? 12 : 20);
@@ -1667,7 +1851,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
                     + sensor.getResolution() + "\nRange " + sensor.getMaximumRange()
                     + " · min interval " + sensor.getMinDelay() + " µs", 13, WHITE);
                 info.setPadding(dp(14), dp(12), dp(14), dp(12));
-                info.setBackground(shape(CARD, 18, LINE));
+                info.setBackground(glass(18));
                 body.addView(info);
                 gap(body, 12);
             }
@@ -1704,26 +1888,32 @@ public final class MainActivity extends Activity implements SensorEventListener 
         int width = getResources().getConfiguration().screenWidthDp;
         int columns = Math.max(1, Math.min(4, (width - 24) / Math.round(158 * Math.max(1f, getResources().getConfiguration().fontScale))));
         LinearLayout tiles = null;
+        body.setClipChildren(false);
         for (int i = 0; i < names.length; i++) {
             if (i % columns == 0) {
                 tiles = row();
+                tiles.setClipChildren(false);
                 body.addView(tiles);
                 gap(body, 16);
             }
             int index = i;
             LinearLayout tile = column();
-            tile.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40777777), glass(24), null));
+            tile.setBackground(glass(29));
+            tile.setElevation(dp(4));
             pressMotion(tile);
-            tile.setPadding(dp(18), dp(19), dp(18), dp(19));
+            tile.setPadding(dp(19), dp(19), dp(15), dp(19));
             tile.addView(new Symbol(index), new LinearLayout.LayoutParams(-1, dp(42)));
             gap(tile, 24);
-            tile.addView(label(names[i], 20, WHITE));
+            TextView title = label(names[i], 20, WHITE);
+            title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            title.setLetterSpacing(-0.02f);
+            tile.addView(title);
             gap(tile, 6);
             tile.addView(label(captions[i], 14, MUTED));
             tile.setContentDescription(names[i] + ", " + captions[i]);
             tile.setOnClickListener(v -> {
-                if (haptics) v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
                 selectMode(pages[index]);
+                feedback(Haptic.TAP);
             });
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -1, 1);
             if (i % columns != 0) params.leftMargin = dp(16);
@@ -1734,7 +1924,12 @@ public final class MainActivity extends Activity implements SensorEventListener 
             spacer.leftMargin = dp(16);
             tiles.addView(new Space(this), spacer);
         }
-        if (gpsActive) action("Pause GPS", () -> { gpsManuallyPaused = true; stopGps(); showMode(); });
+        if (gpsActive) action("Pause GPS", () -> {
+            gpsManuallyPaused = true;
+            stopGps();
+            showMode();
+            return Haptic.OFF;
+        });
     }
 
     // Draw every dashboard icon inside the same padded 40-unit square.
@@ -1955,16 +2150,17 @@ public final class MainActivity extends Activity implements SensorEventListener 
         }
     }
 
-    private void saveReading() {
+    private Haptic saveReading() {
         String value = (String) instrument.getContentDescription();
         if (value == null || value.startsWith("No ") || value.startsWith("Waiting") || value.contains("unavailable")) {
             notice("Wait for a reading first.");
-            return;
+            return Haptic.REJECT;
         }
         String time = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new java.util.Date());
         String log = time + "," + value.replace(',', '.') + "\n" + prefs.getString("history", "");
         prefs.edit().putString("history", log).apply();
         notice("Reading saved");
+        return Haptic.CONFIRM;
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
