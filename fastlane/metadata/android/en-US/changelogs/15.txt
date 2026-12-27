@@ -1,0 +1,1 @@
+Glass controls now have softer edges, lighter reflections and gentler press animations. Dark mode keeps its pure black background.

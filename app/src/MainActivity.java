@@ -295,7 +295,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
     private void pressMotion(View view) {
         android.animation.StateListAnimator motion = new android.animation.StateListAnimator();
         for (boolean pressed : new boolean[]{true, false}) {
-            float scale = pressed ? .967f : 1f;
+            float scale = pressed ? .981f : 1f;
             android.animation.ObjectAnimator animation = android.animation.ObjectAnimator.ofPropertyValuesHolder(view,
                     android.animation.PropertyValuesHolder.ofFloat(View.SCALE_X, scale),
                     android.animation.PropertyValuesHolder.ofFloat(View.SCALE_Y, scale))
@@ -1757,7 +1757,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         if (Build.VERSION.SDK_INT >= 26) button.setTooltipText(description);
         button.setFocusable(true);
         button.setBackground(glass(24));
-        button.setElevation(dp(3));
+        button.setElevation(dp(2));
         pressMotion(button);
         button.setOnClickListener(v -> feedback(action.run()));
         return button;
@@ -1899,7 +1899,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
             int index = i;
             LinearLayout tile = column();
             tile.setBackground(glass(29));
-            tile.setElevation(dp(4));
+            tile.setElevation(dp(2));
             pressMotion(tile);
             tile.setPadding(dp(19), dp(19), dp(15), dp(19));
             tile.addView(new Symbol(index), new LinearLayout.LayoutParams(-1, dp(42)));

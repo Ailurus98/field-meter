@@ -211,14 +211,14 @@ final class Glass extends Drawable {
         private void drawTranslucent(Canvas canvas) {
             if (fill == null) {
                 int base = selected ? accent : light ? 0xfff7fbff : 0xff212124;
-                int top = mix(base, Color.WHITE, light ? 0.05f : 0.15f);
+                int top = mix(base, Color.WHITE, light ? 0.03f : 0.075f);
                 int alpha = dialog ? 255 : selected ? 246 : light ? 187 : 172;
                 fill = new LinearGradient(0, 0, rect.width() * 0.5f, rect.height(),
                     new int[]{(top & 0xffffff) | (alpha << 24), (base & 0xffffff) | (alpha << 24),
                         (mix(base, Color.BLACK, 0.05f) & 0xffffff) | (alpha << 24)},
                     new float[]{0, 0.58f, 1}, Shader.TileMode.CLAMP);
                 rim = new LinearGradient(0, 0, rect.width(), rect.height(),
-                    new int[]{0xdfffffff, 0x29ffffff, 0x22a2b6de, 0xaaffffff}, null, Shader.TileMode.CLAMP);
+                    new int[]{0x60ffffff, 0x1cffffff, 0x18a2b6de, 0x48ffffff}, null, Shader.TileMode.CLAMP);
             }
             brush.setShader(fill);
             canvas.drawRoundRect(rect, radius, radius, brush);
@@ -232,7 +232,7 @@ final class Glass extends Drawable {
                 brush.setShader(null);
                 brush.setStyle(Paint.Style.FILL);
                 brush.setColor(light ? Color.BLACK : Color.WHITE);
-                brush.setAlpha(Math.round(pressure * 31));
+                brush.setAlpha(Math.round(pressure * 20));
                 canvas.drawRoundRect(rect, radius, radius, brush);
             }
         }
