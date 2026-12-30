@@ -1,0 +1,1 @@
+Arrange dashboard tiles in Settings. Hold and drag or tap two positions to move a tool. Save your layout or reset to the original order.

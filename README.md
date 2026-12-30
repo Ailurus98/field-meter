@@ -37,6 +37,8 @@ The **decibel meter for Android** estimates sound pressure level (dB SPL) using 
 
 ## Display and privacy
 
+Open **Settings → Arrange tiles** to change the dashboard order. Hold and drag a tile, or tap it and then its destination. Tap **Save** and **Done** to see the result. **Reset to default** restores the original order when saved.
+
 Tap the sliders icon to open Settings and choose Dark (default) or Light, adjust digit contrast, keep the screen awake, toggle touch feedback or choose speed units. Tap the four corners to expand an instrument. Tap them again or press Back to restore the details. The clock icon opens History. Landscape follows the Android auto-rotate setting. Add the shortcut widget from the launcher. This is an independent project.
 
 Dark mode keeps a pure black background behind the glass controls. In light mode, panels refract the app’s backdrop on Android 13 and newer with hardware acceleration. Older devices use translucent panels.
