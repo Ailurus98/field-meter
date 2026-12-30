@@ -1554,6 +1554,147 @@ public final class MainActivity extends Activity implements SensorEventListener 
         scroll.post(() -> scroll.scrollTo(0, previousScroll));
     }
 
+    private static final String[] TILE_NAMES = {"Sound", "Level", "Speed", "Compass", "Light", "Magnetic", "Satellites", "Sensors"};
+    // IDs are the original tile indices. Append new tiles to preserve saved orders.
+    private static final String ORDER_KEY = "dashboard_order";
+    static final class TileOrder {
+        final int[] ids;
+
+        TileOrder(int count, String saved) {
+            ids = new int[count];
+            boolean[] seen = new boolean[count];
+            int next = 0;
+            for (String token : saved.split(",")) {
+                try {
+                    int id = Integer.parseInt(token);
+                    if (id >= 0 && id < count && !seen[id]) {
+                        ids[next++] = id;
+                        seen[id] = true;
+                    }
+                } catch (NumberFormatException ignored) { }
+            }
+            for (int i = 0; i < count; i++) if (!seen[i]) ids[next++] = i;
+        }
+
+        void move(int from, int to) {
+            int id = ids[from];
+            if (from < to) System.arraycopy(ids, from + 1, ids, from, to - from);
+            if (from > to) System.arraycopy(ids, to, ids, to + 1, from - to);
+            ids[to] = id;
+        }
+
+        String encode() {
+            StringBuilder result = new StringBuilder();
+            for (int id : ids) {
+                if (result.length() > 0) result.append(',');
+                result.append(id);
+            }
+            return result.toString();
+        }
+    }
+
+    private TileOrder dashboardOrder() {
+        return new TileOrder(TILE_NAMES.length, prefs.getString(ORDER_KEY, ""));
+    }
+
+    private void editTiles() {
+        LinearLayout panel = promptPanel("Arrange tiles",
+            "Hold and drag a tile to its new position, or tap a tile and then its destination.");
+        Dialog dialog = panelDialog(panel);
+        TileEditor editor = new TileEditor();
+        editor.populate(panel);
+        TextView reset = button("Reset to default", () -> {
+            editor.order = new TileOrder(TILE_NAMES.length, "");
+            editor.select(-1);
+        });
+        gap(panel, 14);
+        panel.addView(reset, -1, dp(48));
+        promptActions(panel, dialog, "Save", () -> {
+            prefs.edit().putString(ORDER_KEY, editor.order.encode()).apply();
+            dialog.dismiss();
+            return Haptic.CONFIRM;
+        });
+        dialog.show();
+    }
+
+    private final class TileEditor {
+        TileOrder order = dashboardOrder();
+        final TextView[] slots = new TextView[TILE_NAMES.length];
+        int selected = -1;
+
+        void populate(LinearLayout panel) {
+            LinearLayout line = null;
+            for (int i = 0; i < slots.length; i++) {
+                if (i % 2 == 0) {
+                    line = row();
+                    if (i > 0) gap(panel, 10);
+                    panel.addView(line, -1, -2);
+                }
+                int position = i;
+                TextView tile = button("", () -> {
+                    if (selected < 0) select(position);
+                    else moveTo(position);
+                });
+                slots[i] = tile;
+                tile.setMinHeight(dp(58));
+                tile.setOnLongClickListener(v -> beginDrag(v, position));
+                tile.setOnDragListener((v, event) -> handleDrag(event, position));
+                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -1, 1);
+                if (i % 2 != 0) params.leftMargin = dp(10);
+                line.addView(tile, params);
+            }
+            select(-1);
+        }
+
+        void select(int position) {
+            selected = position;
+            for (int i = 0; i < slots.length; i++) {
+                TextView tile = slots[i];
+                String name = TILE_NAMES[order.ids[i]];
+                tile.setText(name);
+                tile.setContentDescription(name + ", position " + (i + 1) + " of " + slots.length);
+                tile.setSelected(i == position);
+                styleButton(tile, i == position);
+            }
+        }
+
+        void moveTo(int position) {
+            if (selected >= 0) order.move(selected, position);
+            select(-1);
+        }
+
+        boolean beginDrag(View view, int position) {
+            select(position);
+            View.DragShadowBuilder shadow = new View.DragShadowBuilder(view);
+            android.content.ClipData data = android.content.ClipData.newPlainText("Tile", "");
+            boolean started = Build.VERSION.SDK_INT >= 24
+                ? view.startDragAndDrop(data, shadow, this, 0)
+                : view.startDrag(data, shadow, this, 0);
+            if (!started) select(-1);
+            return started;
+        }
+
+        boolean handleDrag(DragEvent event, int position) {
+            if (event.getLocalState() != this) return false;
+            switch (event.getAction()) {
+                case DragEvent.ACTION_DRAG_ENTERED:
+                    styleButton(slots[position], true);
+                    break;
+                case DragEvent.ACTION_DRAG_EXITED:
+                    styleButton(slots[position], position == selected);
+                    break;
+                case DragEvent.ACTION_DROP:
+                    moveTo(position);
+                    feedback(Haptic.SELECT);
+                    break;
+                case DragEvent.ACTION_DRAG_ENDED:
+                    if (selected >= 0) select(-1);
+                    break;
+            }
+            return true;
+        }
+    }
+
     private void showSettings() {
         ArrayList<Runnable> restyle = new ArrayList<>();
         applyTheme();
@@ -1601,6 +1742,10 @@ public final class MainActivity extends Activity implements SensorEventListener 
         TextView bright = settingTab("Light",() -> light,changeTheme,restyle);
         addPair(themes,dark,bright,dp(52));
         list.addView(themes);
+        gap(list,16);
+        TextView arrange = button("Arrange tiles", this::editTiles);
+        restyle.add(() -> styleButton(arrange, false));
+        list.addView(arrange, -1, dp(52));
         gap(list,16);
         setting(list,restyle,"High contrast digits","Increase meter contrast and hide inactive segments.",
             () -> darkDigits,() -> { darkDigits=!darkDigits; update.run(); });
@@ -1880,7 +2025,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
             }
             return;
         }
-        String[] names = {"Sound", "Level", "Speed", "Compass", "Light", "Magnetic", "Satellites", "Sensors"};
+        String[] names = TILE_NAMES;
         String[] captions = {"Spectrum · Vibration", "Angle · Altitude", "GPS · G-force", "N · E · S · W",
             "lux", "µT", "GNSS", "Hardware"};
         Mode[] pages = {Mode.SOUND, Mode.LEVEL, Mode.MOTION, Mode.COMPASS, Mode.LIGHT,
@@ -1888,6 +2033,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
         int width = getResources().getConfiguration().screenWidthDp;
         int columns = Math.max(1, Math.min(4, (width - 24) / Math.round(158 * Math.max(1f, getResources().getConfiguration().fontScale))));
         LinearLayout tiles = null;
+        int[] order = dashboardOrder().ids;
         body.setClipChildren(false);
         for (int i = 0; i < names.length; i++) {
             if (i % columns == 0) {
@@ -1896,7 +2042,7 @@ public final class MainActivity extends Activity implements SensorEventListener 
                 body.addView(tiles);
                 gap(body, 16);
             }
-            int index = i;
+            int index = order[i];
             LinearLayout tile = column();
             tile.setBackground(glass(29));
             tile.setElevation(dp(2));
@@ -1904,13 +2050,13 @@ public final class MainActivity extends Activity implements SensorEventListener 
             tile.setPadding(dp(19), dp(19), dp(15), dp(19));
             tile.addView(new Symbol(index), new LinearLayout.LayoutParams(-1, dp(42)));
             gap(tile, 24);
-            TextView title = label(names[i], 20, WHITE);
+            TextView title = label(names[index], 20, WHITE);
             title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
             title.setLetterSpacing(-0.02f);
             tile.addView(title);
             gap(tile, 6);
-            tile.addView(label(captions[i], 14, MUTED));
-            tile.setContentDescription(names[i] + ", " + captions[i]);
+            tile.addView(label(captions[index], 14, MUTED));
+            tile.setContentDescription(names[index] + ", " + captions[index]);
             tile.setOnClickListener(v -> {
                 selectMode(pages[index]);
                 feedback(Haptic.TAP);
